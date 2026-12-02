@@ -3,7 +3,6 @@ import { cors } from 'hono/cors'
 import { jwtVerify } from 'jose'
 
 type Bindings = {
-  AUTH_SECRET?: string
   CHAOS_JWT_SECRET?: string
   DB: D1Database
 }
