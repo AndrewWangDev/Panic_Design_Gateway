@@ -56,7 +56,7 @@ describe('Data Plane: Target Host & SSRF Guardrails', () => {
     expect(isSafeTargetHost('panic.andrewwangdev.com')).toBe(false);
     expect(isSafeTargetHost('panic.design')).toBe(false);
     expect(isSafeTargetHost('gateway.panic.design')).toBe(false);
-    expect(isSafeTargetHost('panicdesign.androwsmith7923.workers.dev')).toBe(false);
+    expect(isSafeTargetHost('other-worker.workers.dev')).toBe(false);
     expect(isSafeTargetHost('custom-app.workers.dev')).toBe(false);
     expect(isSafeTargetHost('api.andrewwangdev.com')).toBe(true);
   });

@@ -61,7 +61,7 @@ export async function purgeExpiredChaosLogs(
           CASE
             WHEN typeof("executedAt") IN ('integer', 'real') THEN
               CASE WHEN "executedAt" > 100000000000 THEN ("executedAt" / 1000.0) ELSE "executedAt" END
-            ELSE COALESCE(unixepoch("executedAt", 'subsec'), 0)
+            ELSE unixepoch("executedAt", 'subsec')
           END
         ) < unixepoch(?2, 'subsec')
       ORDER BY "executedAt" ASC

@@ -61,12 +61,14 @@ describe('ChaosLog 180-Day Multi-Format Retention Purge (PD-F08a)', () => {
       insert.run('old_unix_ms', cutoffMs - 5_000);
       insert.run('old_unix_s', Math.floor((cutoffMs - 60_000) / 1000));
 
-      // Should BE RETAINED (newer than or equal to 180d cutoff, including same-day space format after cutoff!)
+      // Should BE RETAINED (newer than or equal to 180d cutoff, including same-day space format and unparseable values!)
       insert.run('keep_same_day_space_after_cutoff', '2026-06-06 18:30:00'); // '2026-06-06 18:30:00' < '2026-06-06T12:00:00.000Z' lexicographically, MUST KEEP!
       insert.run('keep_exact_cutoff_iso', new Date(cutoffMs).toISOString());
       insert.run('keep_recent_iso', '2026-11-16T09:05:46.732Z');
       insert.run('keep_recent_unix_ms', nowMs - 86_400_000);
       insert.run('keep_recent_unix_s', Math.floor((nowMs - 3600_000) / 1000));
+      insert.run('keep_unparseable_garbage', 'not-a-valid-date'); // unixepoch() => NULL, must NOT coerce to 1970 (0)
+      insert.run('keep_unparseable_empty', ''); // '' < envelopeIso lexicographically, must still NEVER delete
 
       const adapter = createSqliteAdapter(db);
 
@@ -109,7 +111,9 @@ describe('ChaosLog 180-Day Multi-Format Retention Purge (PD-F08a)', () => {
         'keep_recent_iso',
         'keep_recent_unix_ms',
         'keep_recent_unix_s',
-        'keep_same_day_space_after_cutoff'
+        'keep_same_day_space_after_cutoff',
+        'keep_unparseable_empty',
+        'keep_unparseable_garbage'
       ]);
     } finally {
       db.close();
