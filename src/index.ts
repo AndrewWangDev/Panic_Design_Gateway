@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { jwtVerify } from 'jose'
+import { purgeExpiredChaosLogs } from './retention'
 
 type Bindings = {
   CHAOS_JWT_SECRET?: string
@@ -481,7 +482,7 @@ app.all('*', async (c) => {
           while (v === 0) v = getRand();
           let num = Math.sqrt(-2.0 * Math.log(u)) * Math.cos(2.0 * Math.PI * v);
           num = num / 10.0 + 0.5; // Translate to 0 -> 1
-          if (num > 1 || num < 0) num = 0.5; // resample
+          if (num > 1 || num < 0) num = 0.5; // fallback to mean (0.5 => baseLatency) beyond ±5σ norm range
           finalDelay = baseLatency + ((num * 2 - 1) * jitter)
         } else if (dist === 'Spikes') {
           // 5% chance to hit maximum jitter
@@ -883,14 +884,49 @@ function getColoCoordinates(colo: string): string {
     'BOS': [-71.0096, 42.3656],  // Boston
     'PHX': [-112.0078, 33.4373], // Phoenix
     'YYZ': [-79.6248, 43.6777],  // Toronto
-    'YVR': [-123.1844, 49.1967]  // Vancouver
+    'YVR': [-123.1844, 49.1967], // Vancouver
+    'ICN': [126.9780, 37.5665],  // Seoul
+    'TPE': [121.5654, 25.0330],  // Taipei
+    'KIX': [135.5023, 34.6937],  // Osaka
+    'BKK': [100.5018, 13.7563],  // Bangkok
+    'KUL': [101.6869, 3.1390],   // Kuala Lumpur
+    'CGK': [106.8456, -6.2088],  // Jakarta
+    'MNL': [120.9842, 14.5995],  // Manila
+    'DEL': [77.2090, 28.6139],   // New Delhi
+    'MAA': [80.2707, 13.0827],   // Chennai
+    'BLR': [77.5946, 12.9716],   // Bengaluru
+    'MEL': [144.9631, -37.8136], // Melbourne
+    'BNE': [153.0251, -27.4698], // Brisbane
+    'PER': [115.8605, -31.9505], // Perth
+    'AKL': [174.7633, -36.8485], // Auckland
+    'MAD': [-3.7038, 40.4168],   // Madrid
+    'BCN': [2.1734, 41.3851],    // Barcelona
+    'MXP': [9.1900, 45.4642],    // Milan
+    'ZRH': [8.5417, 47.3769],    // Zurich
+    'VIE': [16.3738, 48.2082],   // Vienna
+    'MUC': [11.5820, 48.1351],   // Munich
+    'WAW': [21.0122, 52.2297],   // Warsaw
+    'ARN': [18.0686, 59.3293],   // Stockholm
+    'CPH': [12.5683, 55.6761],   // Copenhagen
+    'DUB': [-6.2603, 53.3498],   // Dublin
+    'MAN': [-2.2426, 53.4808],   // Manchester
+    'HEL': [24.9384, 60.1699],   // Helsinki
+    'DXB': [55.2708, 25.2048],   // Dubai
+    'JNB': [28.0473, -26.2041],  // Johannesburg
+    'MEX': [-99.1332, 19.4326],  // Mexico City
+    'BOG': [-74.0721, 4.7110],   // Bogota
+    'SCL': [-70.6693, -33.4489], // Santiago
+    'EZE': [-58.3816, -34.6037], // Buenos Aires
+    'MSP': [-93.2650, 44.9778],  // Minneapolis
+    'LAS': [-115.1398, 36.1699], // Las Vegas
+    'SLC': [-111.8910, 40.7608]  // Salt Lake City
   };
   
   if (coloMap[colo]) {
     return `${coloMap[colo][0]},${coloMap[colo][1]}`;
   }
-  // Fallback if unknown
-  return '0,0';
+  // Explicit sentinel when ingress colo is unmapped (avoids Null Island 0,0 ambiguity)
+  return 'unknown';
 }
 
 function stripHopByHopHeaders(headers: Headers): void {
@@ -1049,8 +1085,7 @@ export function isSafeTargetHost(rawHost: string): boolean {
     'gateway.andrewwangdev.com',
     'panic.andrewwangdev.com',
     'panic.design',
-    'gateway.panic.design',
-    'panicdesign.androwsmith7923.workers.dev'
+    'gateway.panic.design'
   ]);
   if (blockedSelfDomains.has(hostname) || hostname.endsWith('.workers.dev')) return false;
 
@@ -1265,4 +1300,18 @@ export function isPrivateIp(ip: string): boolean {
   return isPrivateIpv4Octets(parts[0], parts[1], parts[2], parts[3]);
 }
 
-export default app
+const worker = {
+  fetch: app.fetch,
+  request: app.request.bind(app) as typeof app.request,
+  async scheduled(
+    _controller: ScheduledController,
+    env: Bindings,
+    _ctx: ExecutionContext
+  ): Promise<void> {
+    const result = await purgeExpiredChaosLogs(env.DB);
+    console.log('[ChaosLog Retention]', JSON.stringify(result));
+  }
+};
+
+export { app };
+export default worker;

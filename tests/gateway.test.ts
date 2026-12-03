@@ -955,4 +955,44 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     expect(res.status).toBe(502);
     expect(loggedTarget).toBe('https://1.1.1.1:8443/v1/api');
   });
+
+  it('returns "unknown" instead of "0,0" for unmapped ingress colos and resolves expanded PoPs like TPE (PD-F03b)', async () => {
+    const testDb = {
+      prepare: () => ({
+        bind: () => ({
+          first: async () => ({ jwtSalt: 0, isRevoked: 0 }),
+          run: async () => ({ success: true })
+        })
+      })
+    };
+
+    const token = await generateTestToken({
+      targetHost: '1.1.1.1',
+      fault: '502'
+    });
+
+    const unknownRes = await app.request('https://gateway.andrewwangdev.com/v1/api', {
+      headers: {
+        'X-Chaos-Token': token,
+        'cf-ray': '1234567890abcdef-ZZZ'
+      }
+    }, {
+      CHAOS_JWT_SECRET: TEST_SECRET,
+      DB: testDb as any
+    });
+    expect(unknownRes.status).toBe(502);
+    expect(unknownRes.headers.get('x-panic-w1')).toBe('unknown');
+
+    const tpeRes = await app.request('https://gateway.andrewwangdev.com/v1/api', {
+      headers: {
+        'X-Chaos-Token': token,
+        'cf-ray': '1234567890abcdef-TPE'
+      }
+    }, {
+      CHAOS_JWT_SECRET: TEST_SECRET,
+      DB: testDb as any
+    });
+    expect(tpeRes.status).toBe(502);
+    expect(tpeRes.headers.get('x-panic-w1')).toBe('121.5654,25.033');
+  });
 });

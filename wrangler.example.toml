@@ -13,3 +13,7 @@ compatibility_date = "2026-05-31"
 binding = "DB"
 database_name = "panic_design"
 database_id = "your-cloudflare-d1-database-id"
+
+# Automated 180-day ChaosLog retention purge schedule:
+[triggers]
+crons = ["17 3 * * *"]
