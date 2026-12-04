@@ -19,8 +19,8 @@ Gateway 是 [Panic Design](https://github.com/AndrewWangDev/Panic_Design) 的独
 | `502`、`504`、`429`、`444` | 合成 HTTP 故障 |
 | `latency` | 配置延迟及 Uniform、Normal、Spikes 抖动分布 |
 | `packetLoss` | latency 模式下每个符合条件的请求按概率返回空正文 HTTP 444 |
-| 响应内容变异 | Empty Shell、Unexpected EOF 文本截断或 Type Poisoning；压缩或过大正文可能跳过变异 |
-| 流量范围匹配 | Global 或受支持的请求元数据；未命中范围时跳过故障注入，但不跳过授权校验 |
+| 响应内容变异 | Empty Shell、Unexpected EOF 和 Type Poisoning。详见[响应变异规范](docs/engineering.zh-CN.md#响应变异)。 |
+| 流量范围匹配 | 故障注入受策略范围约束，请求必须通过授权检查。 |
 
 **可观测丢包模拟。** 在 latency 模式下，`packetLoss` 指定每个符合条件的 HTTP 请求的模拟丢包概率。命中时，网关停止向源站转发并返回空正文 HTTP 444。直接配置 `fault="444"` 时，每个符合条件的请求都会走这一提前返回分支。客户端可通过显式响应区分故障注入与超时或无响应，并将 HTTP 444 与网关审计事件关联以确认注入。
 
@@ -48,7 +48,9 @@ curl -i -H "X-Chaos-Token: $PANIC_TOKEN" \
 | `401` | 令牌缺失、无效、过期或被撤销 |
 | `503` | 撤销状态不可用且没有可接受的缓存 |
 
-通过 `tokenId`、`rayId`、`executedAt` 和 `statusCode` 关联事件。网关日志继承令牌签发来源。两种模式都记录 `statusCode=444`，概率丢包的 `injectedFault` 为 `"latency"`，直接 444 模式为 `"444"`。控制面的 LGPA 地图是模拟拓扑，不是实际 Anycast 路由记录。
+通过 `tokenId`、`rayId`、`executedAt` 和 `statusCode` 关联事件。网关日志继承令牌签发来源。两种模式都记录 `statusCode=444`，概率丢包的 `injectedFault` 为 `"latency"`，直接 444 模式为 `"444"`。
+
+控制面的 LGPA 结合入口 PoP 的地理位置、目标 IP 坐标和由 15 个节点组成的模拟拓扑，对考虑延迟的网络场景建模。
 
 ## 自主部署
 
@@ -78,28 +80,23 @@ npm run dev       # 完成本地配置后
 npm run deploy    # 生产部署
 ```
 
-核对 [`wrangler.example.toml`](wrangler.example.toml) 中可选的自定义域名及保留策略定时配置。示例 Cron 为 UTC `17 3 * * *`。
+在 [`wrangler.example.toml`](wrangler.example.toml) 中核对可选的自定义域名。定时清理的配置见[审计日志保留](docs/engineering.zh-CN.md#审计日志保留)。
 
-## 安全与运行边界
+## 为可控实验而设计
 
 - HS256 签名和有效期校验；未配置签名密钥时拒绝执行。
-- 基于 D1 的撤销检查及标称 5 秒 isolate 本地缓存。仅在 D1 读取失败时可使用未满 60 秒的旧缓存，不代表全球撤销 SLA。
-- 转发前检查目的地址及 DNS。Workers `fetch()` 不提供套接字级 IP 固定能力。
+- 分布式令牌撤销，采用有界缓存和故障时拒绝请求的保护机制。详见[撤销机制](docs/engineering.zh-CN.md#令牌撤销)。
+- 转发至上游前验证目标地址并执行 DNS 安全检查。详见[安全模型](docs/engineering.zh-CN.md#安全模型)。
 - 向源站转发前移除实验凭证，包括令牌查询参数及匹配的 Chaos Bearer Token。不自动跟随上游重定向，并设置防御性响应头。
-- 异步审计日志；有界保留处理器面向超过 180 天的日志，部署 Cron 后每次最多处理 10 批、每批 500 行。
+- 异步记录审计事件，日志清理计划可配置。详见[保留策略](docs/engineering.zh-CN.md#审计日志保留)。
 
-仅测试经过授权的目标。Gateway 是受控 HTTP 实验代理，不是主机级网络故障注入工具。
+专为可控的 HTTP 层韧性实验设计。仅测试经过授权的目标。
 
 ## 工程验证
 
-```bash
-npm test
-npx tsc --noEmit
-```
+2026-12-04，[`c928f47` 的 CI](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47329829887) 通过了全部 50 项测试和类型检查。
 
-2026-12-03 验证的 [`a95a0e79` 基线：50/50 项测试通过](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47049589111)，类型检查通过。涉及外部 DNS 与上游请求的测试可能受到网络环境影响。该快照是回归证据，不是生产基准或认证。
-
-[网关实现](src/index.ts) · [控制面工程设计说明](https://github.com/AndrewWangDev/Panic_Design/blob/main/docs/engineering.zh-CN.md)
+请参阅[工程文档](docs/engineering.zh-CN.md)，了解实现细节及验证结果。
 
 ---
 

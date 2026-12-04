@@ -19,8 +19,8 @@ The gateway is the independent data plane of [Panic Design](https://github.com/A
 | `502`, `504`, `429`, `444` | Synthetic HTTP failures |
 | `latency` | Configured delay and Uniform, Normal or Spikes jitter |
 | `packetLoss` | Per-eligible-request probability of an empty HTTP 444 in latency mode |
-| Response mutation | Empty Shell, Unexpected EOF text truncation or Type Poisoning; compressed or oversized bodies can bypass mutation |
-| Scope evaluation | Global or supported request metadata; unmatched scope bypasses injection, not authorization |
+| Response mutation | Empty Shell, Unexpected EOF, and Type Poisoning. [Response mutation specification](docs/engineering.md#response-mutation) |
+| Scope evaluation | Policy-scoped fault injection with mandatory authorization checks. |
 
 **Observable Packet Loss Emulation.** In latency mode, `packetLoss` sets the probability per eligible HTTP request. A hit stops upstream forwarding and returns an empty HTTP 444. Direct `fault="444"` does the same for every eligible request. The explicit response lets clients distinguish injected loss from a timeout or missing response. Confirm injection by matching HTTP 444 to the gateway audit event.
 
@@ -48,7 +48,9 @@ curl -i -H "X-Chaos-Token: $PANIC_TOKEN" \
 | `401` | Missing, invalid, expired or revoked token |
 | `503` | Revocation state unavailable without an acceptable cache entry |
 
-Correlate `tokenId`, `rayId`, `executedAt` and `statusCode`. Gateway logs inherit the token mint source. Both loss modes report `statusCode=444`. Sampled loss records `injectedFault="latency"` and direct 444 records `injectedFault="444"`. The control plane's LGPA visualization is modeled topology, not a record of physical Anycast routing.
+Correlate `tokenId`, `rayId`, `executedAt` and `statusCode`. Gateway logs inherit the token mint source. Both loss modes report `statusCode=444`. Sampled loss records `injectedFault="latency"` and direct 444 records `injectedFault="444"`.
+
+In the control plane, LGPA models latency-aware network scenarios using ingress PoP geometry, target-IP coordinates, and a 15-node simulation topology.
 
 ## Self-hosting
 
@@ -78,28 +80,23 @@ npm run dev       # after local configuration
 npm run deploy    # production deployment
 ```
 
-Review optional custom domains and the retention schedule in [`wrangler.example.toml`](wrangler.example.toml). The sample Cron is `17 3 * * *` UTC.
+Review optional custom domains in [`wrangler.example.toml`](wrangler.example.toml). See [Audit log retention](docs/engineering.md#audit-log-retention) for scheduled cleanup.
 
-## Security and operational boundaries
+## Designed for controlled experiments
 
 - HS256 signature and expiry validation; missing signing-key configuration fails closed.
-- D1-backed revocation with a nominal 5-second isolate-local cache. Only on D1 read failure may previously cached state younger than 60 seconds be used; not a global revocation SLA.
-- Destination and DNS checks before forwarding. Workers `fetch()` does not expose socket-level IP pinning.
+- Distributed token revocation with bounded caching and fail-closed safeguards. [Revocation behavior](docs/engineering.md#token-revocation)
+- Destination validation and DNS safety checks before upstream forwarding. [Security model](docs/engineering.md#security-model)
 - Chaos credentials are stripped before forwarding, including the token query parameter and matching chaos bearer token. No automatic upstream redirects; defensive response headers are applied.
-- Asynchronous audit logging; a bounded retention handler targets logs older than 180 days (up to 10 batches of 500 per deployed Cron invocation).
+- Asynchronous audit logging with a configurable retention schedule. [Retention policy](docs/engineering.md#audit-log-retention)
 
-Use only authorized targets. The gateway is a controlled HTTP experiment proxy, not a host-level network impairment tool.
+Purpose-built for controlled, HTTP-level resilience experiments. Use only authorized targets.
 
 ## Verification
 
-```bash
-npm test
-npx tsc --noEmit
-```
+[50/50 tests passed at `c928f47`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47329829887) on 2026-12-04, alongside typechecking.
 
-[50/50 tests passed at `a95a0e79`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47049589111), verified 2026-12-03, alongside typechecking. Tests involving external DNS and upstream requests can be network-sensitive. This is a regression snapshot, not a production benchmark or certification.
-
-[Gateway implementation](src/index.ts) · [Control-plane engineering notes](https://github.com/AndrewWangDev/Panic_Design/blob/main/docs/engineering.md)
+Explore the [engineering documentation](docs/engineering.md) for implementation details and verification results.
 
 ---
 
