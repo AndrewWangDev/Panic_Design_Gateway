@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="363" viewBox="0 0 1200 363" role="img" aria-labelledby="title desc">
+<title id="title">Gateway request lifecycle</title><desc id="desc">Verify a scoped token, validate target and revocation, evaluate the fault policy, then inject a synthetic HTTP response or proxy to the permitted origin. Record audit events asynchronously.</desc>
+<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#0B1517"/><stop offset="1" stop-color="#122124"/></linearGradient><pattern id="grid" width="36" height="36" patternUnits="userSpaceOnUse"><path d="M36 0H0V36" fill="none" stroke="#335256" stroke-width="1" opacity=".22"/></pattern><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10Z" fill="#A5BEBB"/></marker><marker id="accentArrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10Z" fill="#65E6AC"/></marker></defs>
+<rect x="1" y="1" width="1198" height="361" rx="20" fill="url(#bg)" stroke="#335256" stroke-width="2" opacity="1"/>
+<text x="34" y="40" fill="#65E6AC" font-family="'SFMono-Regular',Consolas,'Liberation Mono',monospace" font-size="17" font-weight="550" text-anchor="start" letter-spacing=".7">PANIC DESIGN  /  DATA PLANE</text>
+<text x="34" y="82" fill="#EFFAF6" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="34" font-weight="700" text-anchor="start">A token-scoped HTTP fault gateway.</text>
+<rect x="34" y="125" width="250" height="128" rx="13" fill="#122124" stroke="#335256" stroke-width="1.5" opacity="1"/>
+<rect x="34" y="125" width="4" height="128" rx="2" fill="#79CDE0" stroke="none" stroke-width="1" opacity="1"/>
+<text x="52" y="156" fill="#79CDE0" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="23" font-weight="650" text-anchor="start">Verify</text>
+<text x="52" y="185" fill="#A5BEBB" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="19" font-weight="400" text-anchor="start">HS256 / expiry</text>
+<text x="52" y="210" fill="#A5BEBB" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="19" font-weight="400" text-anchor="start">Target in token</text>
+<rect x="319" y="125" width="250" height="128" rx="13" fill="#122124" stroke="#335256" stroke-width="1.5" opacity="1"/>
+<rect x="319" y="125" width="4" height="128" rx="2" fill="#65E6AC" stroke="none" stroke-width="1" opacity="1"/>
+<text x="337" y="156" fill="#65E6AC" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="23" font-weight="650" text-anchor="start">Authorize</text>
+<text x="337" y="185" fill="#A5BEBB" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="19" font-weight="400" text-anchor="start">DNS safety</text>
+<text x="337" y="210" fill="#A5BEBB" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="19" font-weight="400" text-anchor="start">D1 revocation state</text>
+<rect x="604" y="125" width="250" height="128" rx="13" fill="#122124" stroke="#335256" stroke-width="1.5" opacity="1"/>
+<rect x="604" y="125" width="4" height="128" rx="2" fill="#F48B83" stroke="none" stroke-width="1" opacity="1"/>
+<text x="622" y="156" fill="#F48B83" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="23" font-weight="650" text-anchor="start">Evaluate</text>
+<text x="622" y="185" fill="#A5BEBB" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="19" font-weight="400" text-anchor="start">Scope / jitter</text>
+<text x="622" y="210" fill="#A5BEBB" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="19" font-weight="400" text-anchor="start">Delay / fault policy</text>
+<rect x="889" y="125" width="277" height="128" rx="13" fill="#122124" stroke="#335256" stroke-width="1.5" opacity="1"/>
+<rect x="889" y="125" width="4" height="128" rx="2" fill="#65E6AC" stroke="none" stroke-width="1" opacity="1"/>
+<text x="907" y="156" fill="#65E6AC" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="23" font-weight="650" text-anchor="start">Respond</text>
+<text x="907" y="185" fill="#A5BEBB" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="19" font-weight="400" text-anchor="start">Synthetic status or</text>
+<text x="907" y="210" fill="#A5BEBB" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="19" font-weight="400" text-anchor="start">proxied response</text>
+<path d="M284 188H314" fill="none" stroke="#A5BEBB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M569 188H599" fill="none" stroke="#A5BEBB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M854 188H884" fill="none" stroke="#A5BEBB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M1027 253V270H596V282" fill="none" stroke="#65E6AC" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 5" marker-end="url(#arrow)"/>
+<rect x="332" y="288" width="528" height="47" rx="10" fill="#192D30" stroke="#335256" stroke-width="1" opacity="1"/>
+<text x="596" y="317" fill="#65E6AC" font-family="Inter,system-ui,-apple-system,'Segoe UI',Arial,sans-serif" font-size="20" font-weight="600" text-anchor="middle">Async D1 audit • tokenId / rayId / colo</text>
+</svg>
