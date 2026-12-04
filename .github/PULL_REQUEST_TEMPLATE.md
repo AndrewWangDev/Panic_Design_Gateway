@@ -17,17 +17,10 @@ Closes #
 
 ## Edge Performance & Protocol Impact
 
-<!--
-  - Does this introduce any blocking async calls on the proxy fast-path?
-  - Does it alter the response headers contract (x-panic-*) expected by the Control Plane?
-  - Does it preserve zero-intrusion token stripping?
--->
-- [ ] Fast-path evaluated purely in edge memory (< 1ms)
-- [ ] Telemetry logged asynchronously via `executionCtx.waitUntil`
-- [ ] Maintains full compatibility with Control Plane headers (`x-panic-colo`, `x-panic-t2`, etc.)
+<!-- Describe changes to request-path I/O, response headers, audit logging, or credential removal. Include measurements if performance is part of the change. -->
 
 ## Quality Checklist
 
-- [ ] `npx tsc --noEmit` passes with 0 errors
-- [ ] No internal secrets or `.dev.vars` committed
+- [ ] `npm test` and `npx tsc --noEmit` pass
+- [ ] Examples, logs, and screenshots use placeholders and redact credentials and personal data
 - [ ] Sensitive tokens verified stripped before upstream forwarding

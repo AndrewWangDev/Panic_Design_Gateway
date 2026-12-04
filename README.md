@@ -10,7 +10,7 @@
 
 ![Panic Design Gateway request flow](docs/readme/request-flow.svg)
 
-The gateway is the independent data plane of [Panic Design](https://github.com/AndrewWangDev/Panic_Design). Built with Hono on Cloudflare Workers, it verifies expiring origin-scoped chaos JWTs, validates destinations and revocation state, evaluates the policy and injects a fault or proxies the request. Audit events are persisted asynchronously. No fault-injection agent or SDK is required in the authorized origin.
+The gateway is the independent data plane of [Panic Design](https://github.com/AndrewWangDev/Panic_Design). Built with Hono on Cloudflare Workers, it verifies expiring origin-scoped chaos JWTs, validates destinations and revocation state, evaluates the policy and injects a fault or proxies the request. The Gateway records eligible audit events asynchronously. Experiments run at the Gateway and use the origin's existing HTTP endpoints.
 
 ## Execution capabilities
 
@@ -87,14 +87,14 @@ Review optional custom domains in [`wrangler.example.toml`](wrangler.example.tom
 - HS256 signature and expiry validation; missing signing-key configuration fails closed.
 - Distributed token revocation with bounded caching and fail-closed safeguards. [Revocation behavior](docs/engineering.md#token-revocation)
 - Destination validation and DNS safety checks before upstream forwarding. [Security model](docs/engineering.md#security-model)
-- Chaos credentials are stripped before forwarding, including the token query parameter and matching chaos bearer token. No automatic upstream redirects; defensive response headers are applied.
+- Chaos credentials are stripped before forwarding, including the token query parameter and matching chaos bearer token. The Gateway returns upstream redirects to the caller and applies defensive response headers.
 - Asynchronous audit logging with a configurable retention schedule. [Retention policy](docs/engineering.md#audit-log-retention)
 
 Purpose-built for controlled, HTTP-level resilience experiments. Use only authorized targets.
 
 ## Verification
 
-[50/50 tests passed at `c928f47`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47329829887) on 2026-12-04, alongside typechecking.
+[50/50 tests passed at `be5b79e`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47335568461) on 2026-12-04, alongside typechecking.
 
 Explore the [engineering documentation](docs/engineering.md) for implementation details and verification results.
 

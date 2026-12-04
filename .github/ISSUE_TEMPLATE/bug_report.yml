@@ -15,7 +15,7 @@ body:
       label: Affected Component
       options:
         - "JWT Cryptographic Verification"
-        - "D1 Global Revocation Check"
+        - "D1 Revocation and Cache Checks"
         - "Fault Injection Engine (Latency / Jitter / Drops)"
         - "L7 Response Mutilation"
         - "SSRF & Target Host Guardrails"
@@ -37,7 +37,7 @@ body:
       label: Steps to Reproduce
       placeholder: |
         1. Issue a chaos token for target '...'
-        2. Execute: curl -i 'https://gateway.andrewwangdev.com/?token=...'
+        2. Execute: curl -i -H 'X-Chaos-Token: <redacted>' 'https://gateway.andrewwangdev.com/'
         3. Observe response...
     validations:
       required: true
@@ -54,7 +54,7 @@ body:
     id: logs
     attributes:
       label: Terminal / Curl Output
-      description: Redact any sensitive tokens before pasting.
+      description: Redact credentials, sensitive URLs, and personal data before posting.
       render: shell
 
   - type: checkboxes

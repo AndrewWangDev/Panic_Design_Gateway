@@ -23,6 +23,6 @@ body:
     id: performance
     attributes:
       label: Edge Performance Assessment
-      description: How will this maintain sub-millisecond evaluation in edge memory?
+      description: How might this proposal affect request latency, runtime resources, or upstream behavior?
     validations:
       required: false

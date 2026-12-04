@@ -10,7 +10,7 @@
 
 ![Panic Design Gateway 请求处理流程](docs/readme/request-flow.svg)
 
-Gateway 是 [Panic Design](https://github.com/AndrewWangDev/Panic_Design) 的独立数据面，基于 Hono 和 Cloudflare Workers。网关校验具有有效期、绑定目标的 Chaos JWT，检查目标地址及撤销状态，匹配策略后注入故障或代理请求，并异步持久化审计事件。授权源站无需安装故障注入 Agent 或 SDK。
+Gateway 是 [Panic Design](https://github.com/AndrewWangDev/Panic_Design) 的独立数据面，基于 Hono 和 Cloudflare Workers。网关校验具有有效期、绑定目标的 Chaos JWT，检查目标地址及撤销状态，匹配策略后注入故障或代理请求，并异步记录符合条件的审计事件。授权源站无需安装故障注入 Agent 或 SDK。
 
 ## 执行能力
 
@@ -44,7 +44,7 @@ curl -i -H "X-Chaos-Token: $PANIC_TOKEN" \
 | `x-panic-w1` | 入口 PoP 坐标或 `unknown` |
 | `x-panic-w3` | 令牌内目标坐标或表示未设置的哨兵值；控制面可以使用离线 DB-IP 数据查询 |
 | `x-panic-t2` | 策略计算得到的注入延迟 |
-| `x-panic-t3` | 围绕上游 `fetch()` 的耗时，不是完整正文传输时间 |
+| `x-panic-t3` | 从开始上游 `fetch()` 到其返回响应时的耗时 |
 | `401` | 令牌缺失、无效、过期或被撤销 |
 | `503` | 撤销状态不可用且没有可接受的缓存 |
 
@@ -94,7 +94,7 @@ npm run deploy    # 生产部署
 
 ## 工程验证
 
-2026-12-04，[`c928f47` 的 CI](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47329829887) 通过了全部 50 项测试和类型检查。
+2026-12-04，[`be5b79e` 的 CI](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47335568461) 通过了全部 50 项测试和类型检查。
 
 请参阅[工程文档](docs/engineering.zh-CN.md)，了解实现细节及验证结果。
 

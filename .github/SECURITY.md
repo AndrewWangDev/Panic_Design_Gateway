@@ -2,18 +2,18 @@
 
 ## Supported Versions
 
-We actively maintain and provide security updates for the current release stream of **Panic Design Gateway**:
+The supported release series for Panic Design Gateway is **0.1.x**.
 
-| Version | Supported          | Edge Runtime Baseline       |
-| ------- | ------------------ | --------------------------- |
-| 0.1.x   | :white_check_mark: | Cloudflare Workers (Hono 4) |
-| < 0.1.0 | :x:                | Deprecated                  |
+| Version | Security support |
+| :--- | :--- |
+| 0.1.x | Supported |
+| Earlier releases | Unsupported |
 
 ---
 
 ## Reporting a Vulnerability
 
-As the core edge proxy and data plane for **panic.design**, the gateway handles ingress request decryption, fast-path signature verification, and zero-intrusion reverse proxying.
+The Gateway validates experiment tokens and destinations, evaluates fault policies, and forwards eligible requests.
 
 If you discover a vulnerability affecting the edge gateway, please **do not open a public issue**.
 
@@ -28,13 +28,9 @@ If you discover a vulnerability affecting the edge gateway, please **do not open
 
 ---
 
-## Response & Triage SLA
+## Report handling
 
-We take every edge security report seriously:
-
-* **Acknowledgment**: We will review and acknowledge your submission as soon as possible.
-* **Triage & Investigation**: Maintainers will reproduce the issue, verify its cryptographic or networking impact, and update you promptly.
-* **Mitigation**: Validated vulnerabilities will be hotpatched and deployed across our Cloudflare Workers edge nodes as quickly as feasible.
+Maintainers review reports privately, assess their impact, and coordinate remediation and disclosure with the reporter. Include the affected version, a concise reproduction, and relevant redacted evidence.
 
 ---
 
@@ -42,5 +38,5 @@ We take every edge security report seriously:
 
 * **Fast-Path Cryptography**: In-memory HS256 HMAC verification bypasses, token forgery, or replay vulnerabilities.
 * **SSRF & Network Ingress**: Bypassing second-layer target host filtering to access private, cloud metadata, or loopback networks.
-* **Zero-Intrusion Leaks**: Failure to strip sensitive internal tokens (`?token=...` or `Authorization`) before upstream forwarding.
-* **State Synchronization**: Immediate token revocation bypasses against Edge D1.
+* **Credential handling**: Forwarding internal credentials to an upstream target.
+* **State Synchronization**: Token and signing-salt revocation checks, including cache handling and failure modes.

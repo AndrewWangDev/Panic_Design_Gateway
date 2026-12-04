@@ -26,6 +26,10 @@ A response is eligible for mutation when a matched `latency` policy selects a mu
 
 Unexpected EOF and Type Poisoning skip upstream bodies with a non-identity content encoding or bodies exceeding the 2 MiB read limit. The Gateway checks both declared length and bytes read. Skipped bodies pass through with `X-Chaos-Mutation-Skipped`. The mutation path uses `X-Chaos-Mutilated` to identify the selected mode. See the [response handler](../src/index.ts).
 
+## Audit events
+
+Eligible events are queued asynchronously, up to five inserts per second per token per isolate. Writes can fail. For older database schemas, the legacy write can omit newer correlation fields. Common credential-like query parameter names are redacted. Keep credentials and personal data out of request URLs and query values.
+
 ## Audit log retention
 
 The Gateway writes audit events asynchronously. The [scheduled retention handler](../src/retention.ts) targets `ChaosLog` rows older than 180 days, with up to 10 batches of up to 500 rows per invocation. Unparseable timestamps are preserved.
@@ -39,6 +43,6 @@ npm test
 npx tsc --noEmit
 ```
 
-Tests involving external DNS and upstream requests can be network-sensitive. On 2026-12-04, [CI at `c928f47`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47329829887) passed typechecking and all 50 tests.
+Tests involving external DNS and upstream requests can be network-sensitive. On 2026-12-04, [CI at `be5b79e`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47335568461) passed typechecking and all 50 tests.
 
 See the [control-plane engineering notes](https://github.com/AndrewWangDev/Panic_Design/blob/main/docs/engineering.md) for audit correlation and LGPA.

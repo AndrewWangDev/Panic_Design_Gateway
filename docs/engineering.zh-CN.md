@@ -26,6 +26,10 @@ Gateway 校验实验 JWT 的 HS256 签名、有效期和目标地址，再检查
 
 Unexpected EOF 和 Type Poisoning 会跳过使用非 identity 内容编码或超过 2 MiB 读取上限的正文。网关同时检查声明长度和已读字节数。跳过时透传正文，并添加 `X-Chaos-Mutation-Skipped`。进入变异处理时使用 `X-Chaos-Mutilated` 标识所选模式。详见[响应处理实现](../src/index.ts)。
 
+## 审计事件
+
+符合条件的事件异步写入，每个 isolate 中每枚令牌每秒最多写入五条。写入可能失败。兼容旧数据库结构的写入可能省略新版关联字段。网关按名称遮盖常见的凭证类查询参数。请避免在请求 URL 及查询参数值中放入凭证或个人数据。
+
 ## 审计日志保留
 
 Gateway 异步写入审计事件。[定时清理实现](../src/retention.ts)处理超过 180 天的 `ChaosLog` 记录，每次最多 10 批，每批最多 500 行。无法解析时间戳的记录保留。
@@ -39,6 +43,6 @@ npm test
 npx tsc --noEmit
 ```
 
-涉及外部 DNS 和上游请求的测试可能受到网络环境影响。2026-12-04，[`c928f47` 的 CI](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47329829887)通过了类型检查和全部 50 项测试。
+涉及外部 DNS 和上游请求的测试可能受到网络环境影响。2026-12-04，[`be5b79e` 的 CI](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47335568461)通过了类型检查和全部 50 项测试。
 
 审计关联与 LGPA 详见[控制面工程说明](https://github.com/AndrewWangDev/Panic_Design/blob/main/docs/engineering.zh-CN.md)。
