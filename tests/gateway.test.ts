@@ -51,7 +51,7 @@ describe('Data Plane: Target Host & SSRF Guardrails', () => {
     expect(isSafeTargetHost('server.local')).toBe(false);
     expect(isSafeTargetHost('app.internal')).toBe(false);
     expect(isSafeTargetHost('service.lan')).toBe(false);
-    // Self-referencing service domains & worker loop prevention (PD-AUDIT-01)
+    // Self-referencing service domains & worker loop prevention
     expect(isSafeTargetHost('gateway.andrewwangdev.com')).toBe(false);
     expect(isSafeTargetHost('panic.andrewwangdev.com')).toBe(false);
     expect(isSafeTargetHost('panic.design')).toBe(false);
@@ -157,19 +157,25 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
   });
 
   it('should sanitize 502 response when upstream origin connection fails', async () => {
-    // Target an unreachable public endpoint to trigger fetch failure
-    const token = await generateTestToken({ 
-      targetHost: '2606:4700::1111',
-      fault: 'latency',
-      latency: 0
-    });
-    const res = await app.request(`https://gateway.andrewwangdev.com/?token=${token}`, {}, mockEnv);
-    expect(res.status).toBe(502);
-    const body = await res.json() as any;
-    expect(body.error.code).toBe('bad_gateway');
-    expect(body.error.message).toContain('Edge proxy was unable to establish a connection');
-    expect(body.error.target).toBe('2606:4700::1111');
-    expect(res.headers.get('content-type')).toContain('application/json');
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn().mockRejectedValueOnce(new TypeError('connect ECONNREFUSED 2606:4700::1111:443')) as unknown as typeof fetch;
+    try {
+      const token = await generateTestToken({ 
+        targetHost: '2606:4700::1111',
+        fault: 'latency',
+        latency: 0
+      });
+      const res = await app.request(`https://gateway.andrewwangdev.com/?token=${token}`, {}, mockEnv);
+      expect(res.status).toBe(502);
+      const body = await res.json() as any;
+      expect(body.error.code).toBe('bad_gateway');
+      expect(body.error.message).toContain('Edge proxy was unable to establish a connection');
+      expect(body.error.target).toBe('2606:4700::1111');
+      expect(res.headers.get('content-type')).toContain('application/json');
+      expect(res.headers.get('X-Chaos-Executed-Fault')).toBe('UPSTREAM_ERROR');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 
   it('should fail closed (503) when D1 revocation check throws a database error', async () => {
@@ -213,7 +219,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     expect(await res.text()).toContain('Token has been revoked');
   });
 
-  it('should reject revoked token when D1 returns isRevoked=true (boolean compatibility PD-AUDIT-07)', async () => {
+  it('should reject revoked token when D1 returns isRevoked=true (boolean compatibility)', async () => {
     const token = await generateTestToken({ fault: '429', issuedWithSalt: 1 });
     const revokedDbEnv = {
       CHAOS_JWT_SECRET: TEST_SECRET,
@@ -298,7 +304,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     expect(res.status).toBe(429);
   });
 
-  it('should fail closed (500) when CHAOS_JWT_SECRET is missing (Fail-Closed SEC-03-EXT)', async () => {
+  it('should fail closed (500) when CHAOS_JWT_SECRET is missing', async () => {
     const token = await generateTestToken({ fault: '502' });
     const res = await app.request(`https://gateway.andrewwangdev.com/?token=${token}`, {}, {
       AUTH_SECRET: TEST_SECRET, // Even if AUTH_SECRET is provided, Gateway MUST refuse without CHAOS_JWT_SECRET
@@ -528,7 +534,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     expect(body).toContain('Forbidden Target Host (SSRF Blocked)');
   });
 
-  it('should block DNS rebinding via DoH resolution check (PD-ISSUE-01)', async () => {
+  it('should block DNS rebinding via DoH resolution check', async () => {
     const originalFetch = globalThis.fetch;
     // Mock DoH query returning a private IP for an attacker-controlled domain
     globalThis.fetch = vi.fn().mockImplementation(async (req: any) => {
@@ -555,7 +561,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     }
   });
 
-  it('should fail-closed (block) when DoH resolution fails or returns empty answers (PD-AUDIT-02)', async () => {
+  it('should fail-closed (block) when DoH resolution fails or returns empty answers', async () => {
     const originalFetch = globalThis.fetch;
     // 1. Mock DoH returning empty answers (NXDOMAIN or no A/AAAA)
     globalThis.fetch = vi.fn().mockImplementation(async (req: any) => {
@@ -603,7 +609,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     }
   });
 
-  it('should enforce sliding window rate limiting per Token (PD-ISSUE-02)', async () => {
+  it('should enforce sliding window rate limiting per Token', async () => {
     const testTokenId = 'flood-test-token-' + Date.now();
     for (let i = 0; i < 60; i++) {
       expect(checkTokenRateLimit(testTokenId)).toBe(true);
@@ -619,7 +625,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     expect(data.error.policy).toBe('token_sliding_window_limit');
   });
 
-  it('should fallback to stale cache on D1 database connection errors (PD-ISSUE-02)', async () => {
+  it('should fallback to stale cache on D1 database connection errors', async () => {
     const token = await generateTestToken({ fault: '429', tokenId: 'stale-fallback-token' });
     // First request populates revocationCache
     const res1 = await app.request(`https://gateway.andrewwangdev.com/?token=${token}`, {}, mockEnv);
@@ -646,7 +652,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     expect(res2.status).toBe(429);
   });
 
-  it('should cap telemetryThrottleCache size to 2000 and evict oldest entries (PD-NEW-01)', async () => {
+  it('should cap telemetryThrottleCache size to 2000 and evict oldest entries', async () => {
     const mockDbEnv = {
       CHAOS_JWT_SECRET: TEST_SECRET,
       DB: {
@@ -672,7 +678,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     expect(_getTelemetryThrottleCacheSize()).toBe(2000);
   });
 
-  it('should format Host header with brackets for bare IPv6 targets (SEC-ISSUE-01)', async () => {
+  it('should format Host header with brackets for bare IPv6 targets', async () => {
     const originalFetch = globalThis.fetch;
     let capturedHostHeader: string | null = null;
     globalThis.fetch = vi.fn().mockImplementation(async (req: any) => {
@@ -697,7 +703,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     }
   });
 
-  it('should skip payload mutilation when upstream response has compressed content-encoding (SEC-ISSUE-02)', async () => {
+  it('should skip payload mutilation when upstream response has compressed content-encoding', async () => {
     const originalFetch = globalThis.fetch;
     const fakeCompressedBytes = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00]);
     globalThis.fetch = vi.fn().mockImplementation(async (req: any) => {
@@ -735,7 +741,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     }
   });
 
-  it('should allow uncompressed bare public IPv6 targetHost without truncation or SSRF false-positive (PD-SEC-01)', async () => {
+  it('should allow uncompressed bare public IPv6 targetHost without truncation or SSRF false-positive', async () => {
     const originalFetch = globalThis.fetch;
     const bareIpv6 = '2606:4700:4700:0:0:0:0:1111';
     expect(isSafeTargetHost(bareIpv6)).toBe(true);
@@ -758,7 +764,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     }
   });
 
-  it('should not cache transient DoH timeouts or network errors as 60s negative cache (PD-RES-05)', async () => {
+  it('should not cache transient DoH timeouts or network errors as 60s negative cache', async () => {
     const originalFetch = globalThis.fetch;
     _clearRevocationCache();
 
@@ -790,7 +796,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     }
   });
 
-  it('should strip Set-Cookie and inject CSP/nosniff on proxied responses (PD-SEC-01)', async () => {
+  it('should strip Set-Cookie and inject CSP/nosniff on proxied responses', async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = vi.fn().mockImplementation(async (req: any) => {
       const urlStr = typeof req === 'string' ? req : req.url;
@@ -823,7 +829,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     }
   });
 
-  it('should handle 204 No Content with null body without throwing TypeError (PD-BUG-01)', async () => {
+  it('should handle 204 No Content with null body without throwing TypeError', async () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = vi.fn().mockImplementation(async (req: any) => {
       const urlStr = typeof req === 'string' ? req : req.url;
@@ -846,7 +852,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     }
   });
 
-  it('should block NAT64 and Teredo IPv6 addresses resolving to private IPv4 (PD-SEC-03)', () => {
+  it('should block NAT64 and Teredo IPv6 addresses resolving to private IPv4', () => {
     // NAT64 Well-Known prefix (64:ff9b::/96) mapping private 127.0.0.1
     expect(isPrivateIp('64:ff9b::127.0.0.1')).toBe(true);
     expect(isPrivateIp('64:ff9b::10.0.0.1')).toBe(true);
@@ -861,7 +867,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     expect(isPrivateIp('2001:0:4136:e378:8000:63bf:80ff:ffff')).toBe(true);
   });
 
-  it('should fail closed when DoH returns Status: 2 (SERVFAIL) on AAAA (PD-SEC-02)', async () => {
+  it('should fail closed when DoH returns Status: 2 (SERVFAIL) on AAAA', async () => {
     const originalFetch = globalThis.fetch;
     _clearRevocationCache();
 
@@ -890,7 +896,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     }
   });
 
-  it('should bracket bare IPv6 targetHost in early-exit fault telemetry (PD-NEW-02)', async () => {
+  it('should bracket bare IPv6 targetHost in early-exit fault telemetry', async () => {
     let loggedTarget: string | null = null;
     const testDb = {
       prepare: (sql: string) => ({
@@ -923,7 +929,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     expect(loggedTarget).toBe('https://[2606:4700:4700::1111]/v1/api');
   });
 
-  it('should NOT bracket host:port targetHost in early-exit fault telemetry (PD-NEW-03)', async () => {
+  it('should NOT bracket host:port targetHost in early-exit fault telemetry', async () => {
     let loggedTarget: string | null = null;
     const testDb = {
       prepare: (sql: string) => ({
@@ -956,7 +962,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     expect(loggedTarget).toBe('https://1.1.1.1:8443/v1/api');
   });
 
-  it('returns "unknown" instead of "0,0" for unmapped ingress colos and resolves expanded PoPs like TPE (PD-F03b)', async () => {
+  it('returns "unknown" instead of "0,0" for unmapped ingress colos and resolves expanded PoPs like TPE', async () => {
     const testDb = {
       prepare: () => ({
         bind: () => ({

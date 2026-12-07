@@ -37,7 +37,7 @@ function createSqliteAdapter(db: SqliteDatabaseSync): RetentionDatabase {
   };
 }
 
-describe('ChaosLog 180-Day Multi-Format Retention Purge (PD-F08a)', () => {
+describe('ChaosLog 180-Day Multi-Format Retention Purge', () => {
   it('purges expired records across ISO-8601, CURRENT_TIMESTAMP space format, and Unix s/ms without boundary false-positives', async () => {
     const db = await openInMemorySqlite();
     try {
@@ -120,7 +120,7 @@ describe('ChaosLog 180-Day Multi-Format Retention Purge (PD-F08a)', () => {
     }
   });
 
-  it('exposes a Cloudflare scheduled() Cron handler that invokes retention purge on env.DB (PD-F08a)', async () => {
+  it('exposes a Cloudflare scheduled() Cron handler that invokes retention purge on env.DB', async () => {
     const db = await openInMemorySqlite();
     try {
       db.exec(`

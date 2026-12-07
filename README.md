@@ -45,10 +45,11 @@ curl -i -H "X-Chaos-Token: $PANIC_TOKEN" \
 | `x-panic-w3` | Target coordinates embedded in the token, or an unset sentinel; the control plane can resolve them using offline DB-IP data |
 | `x-panic-t2` | Computed policy injection delay |
 | `x-panic-t3` | Time around upstream `fetch()`, not full body-transfer duration |
+| `X-Chaos-Executed-Fault` | Authoritative Gateway execution outcome matching `ChaosLog.injectedFault` (upstream `x-panic-*` / `X-Chaos-*` headers are stripped first) |
 | `401` | Missing, invalid, expired or revoked token |
 | `503` | Revocation state unavailable without an acceptable cache entry |
 
-Correlate `tokenId`, `rayId`, `executedAt` and `statusCode`. Gateway logs inherit the token mint source. Both loss modes report `statusCode=444`. Sampled loss records `injectedFault="latency"` and direct 444 records `injectedFault="444"`.
+Correlate `X-Chaos-Executed-Fault`, `tokenId`, `rayId`, `executedAt` and `statusCode`. Gateway logs inherit the token mint source (`WEB_DASHBOARD`, `AGENT_API`, or `DIRECT_DATA_PLANE` for legacy tokens). Both loss modes report `statusCode=444`. Sampled loss records `injectedFault="DROP_444"` and direct 444 records `injectedFault="444"`.
 
 In the control plane, LGPA models latency-aware network scenarios using ingress PoP geometry, target-IP coordinates, and a 15-node simulation topology.
 

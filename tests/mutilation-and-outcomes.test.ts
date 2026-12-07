@@ -1,7 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { SignJWT } from 'jose';
 import app, { _clearRevocationCache } from '../src/index';
-import { applyTypePoisoning, resolveExecutedFault } from '../src/mutilation';
+import {
+  applyTypePoisoning,
+  applyUnexpectedEof,
+  resolveExecutedFault,
+  stripReservedDiagnosticHeaders
+} from '../src/mutilation';
 
 const TEST_SECRET = 'mock-test-secret-for-vitest-suite-only-hs256-signature-key-256bit';
 
@@ -50,7 +55,7 @@ function createCapturingDb() {
   return { db, insertedLogs };
 }
 
-describe('Type Poisoning & 6-Tier Executed Fault Resolution (PD-003, PD-004, PD-005, PD-006a)', () => {
+describe('Response Mutilation, Diagnostic Header Hygiene & 6-Tier Executed Fault Resolution', () => {
   const origFetch = globalThis.fetch;
 
   afterEach(() => {
@@ -58,7 +63,7 @@ describe('Type Poisoning & 6-Tier Executed Fault Resolution (PD-003, PD-004, PD-
     _clearRevocationCache();
   });
 
-  it('applyTypePoisoning handles objects, arrays, root primitives, non-JSON, no-op JSON, and depth limits (PD-004)', () => {
+  it('applyTypePoisoning handles objects, arrays, root primitives, special JSON keys, non-JSON, no-op JSON, and depth limits', () => {
     // 1. Nested object
     const objRes = applyTypePoisoning(JSON.stringify({ count: 42, active: true, label: 'ok' }));
     expect(objRes.mutated).toBe(true);
@@ -100,6 +105,58 @@ describe('Type Poisoning & 6-Tier Executed Fault Resolution (PD-003, PD-004, PD-
     const deepRes = applyTypePoisoning(deep, 64);
     expect(deepRes.mutated).toBe(false);
     expect(deepRes.skipReason).toContain('depth');
+
+    // 8. Special JSON property names (__proto__, constructor, toString) must remain own keys without prototype mutation
+    const specialRaw = '{"__proto__":{"count":1,"ok":true},"constructor":42,"toString":false}';
+    const specialRes = applyTypePoisoning(specialRaw);
+    expect(specialRes.mutated).toBe(true);
+    expect(specialRes.body).toContain('"__proto__"');
+    expect(specialRes.body).toContain('"count": "1_Poisoned"');
+    expect(specialRes.body).toContain('"ok": "true"');
+    expect(specialRes.body).toContain('"constructor": "42_Poisoned"');
+    expect(specialRes.body).toContain('"toString": "false"');
+    const reparsed = JSON.parse(specialRes.body);
+    expect(Object.prototype.hasOwnProperty.call(reparsed, '__proto__')).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(reparsed, '__proto__')?.value).toEqual({
+      count: '1_Poisoned',
+      ok: 'true'
+    });
+    expect(({} as Record<string, unknown>).count).toBeUndefined();
+  });
+
+  it('applyUnexpectedEof skips empty response bodies and truncates non-empty bodies', () => {
+    const emptyRes = applyUnexpectedEof('');
+    expect(emptyRes.mutated).toBe(false);
+    expect(emptyRes.body).toBe('');
+    expect(emptyRes.skipReason).toContain('empty');
+
+    const nonEmptyRes = applyUnexpectedEof('{"hello":"world"}');
+    expect(nonEmptyRes.mutated).toBe(true);
+    expect(nonEmptyRes.body).toContain('ERR_TCP_RESET: CONNECTION_DROPPED_BY_PEER');
+  });
+
+  it('stripReservedDiagnosticHeaders removes all upstream x-panic-* and x-chaos-* headers while preserving unrelated headers', () => {
+    const h = new Headers({
+      'Content-Type': 'application/json',
+      'X-Custom-Origin': 'keep-me',
+      'X-Chaos-Mutilated': 'Type Poisoning',
+      'X-Chaos-Executed-Fault': 'DROP_444',
+      'X-Chaos-Reason': 'Forged',
+      'X-Chaos-Client-Context': 'Forged',
+      'X-Chaos-Mutation-Skipped': 'Forged',
+      'x-panic-colo': 'FAKE',
+      'x-panic-t2': '9999'
+    });
+    stripReservedDiagnosticHeaders(h);
+    expect(h.get('Content-Type')).toBe('application/json');
+    expect(h.get('X-Custom-Origin')).toBe('keep-me');
+    expect(h.get('X-Chaos-Mutilated')).toBeNull();
+    expect(h.get('X-Chaos-Executed-Fault')).toBeNull();
+    expect(h.get('X-Chaos-Reason')).toBeNull();
+    expect(h.get('X-Chaos-Client-Context')).toBeNull();
+    expect(h.get('X-Chaos-Mutation-Skipped')).toBeNull();
+    expect(h.get('x-panic-colo')).toBeNull();
+    expect(h.get('x-panic-t2')).toBeNull();
   });
 
   it('resolveExecutedFault enforces strict 6-tier precedence across compound outcomes', () => {
@@ -112,7 +169,7 @@ describe('Type Poisoning & 6-Tier Executed Fault Resolution (PD-003, PD-004, PD-
     expect(resolveExecutedFault({ failOpenMode: false, upstreamFailed: false, appliedMutilation: null, latencyAdded: 0 })).toBe('NO_FAULT_TRIGGERED');
   });
 
-  it('end-to-end gateway preserves WEB_DASHBOARD/AGENT_API/legacy source and records accurate execution outcomes (PD-003..PD-006a)', async () => {
+  it('end-to-end gateway preserves WEB_DASHBOARD/AGENT_API/legacy source and records accurate execution outcomes & X-Chaos-Executed-Fault', async () => {
     // 1. Fail-Open scope mismatch + upstream fetch error -> PASSTHROUGH_UPSTREAM_ERROR + X-Chaos-Reason/Context
     {
       const { db, insertedLogs } = createCapturingDb();
@@ -126,6 +183,7 @@ describe('Type Poisoning & 6-Tier Executed Fault Resolution (PD-003, PD-004, PD-
       expect(res.status).toBe(502);
       expect(res.headers.get('X-Chaos-Reason')).toContain('Policy Scope Mismatch');
       expect(res.headers.get('X-Chaos-Client-Context')).toBeTruthy();
+      expect(res.headers.get('X-Chaos-Executed-Fault')).toBe('PASSTHROUGH_UPSTREAM_ERROR');
       expect(insertedLogs[0]).toEqual(expect.objectContaining({
         injectedFault: 'PASSTHROUGH_UPSTREAM_ERROR',
         source: 'WEB_DASHBOARD',
@@ -146,6 +204,7 @@ describe('Type Poisoning & 6-Tier Executed Fault Resolution (PD-003, PD-004, PD-
       );
       expect(res.status).toBe(502);
       expect(res.headers.get('X-Chaos-Reason')).toBeNull();
+      expect(res.headers.get('X-Chaos-Executed-Fault')).toBe('UPSTREAM_ERROR');
       expect(insertedLogs[0]).toEqual(expect.objectContaining({
         injectedFault: 'UPSTREAM_ERROR',
         source: 'AGENT_API',
@@ -168,6 +227,7 @@ describe('Type Poisoning & 6-Tier Executed Fault Resolution (PD-003, PD-004, PD-
       expect(res.status).toBe(200);
       expect(res.headers.get('X-Chaos-Mutilated')).toBeNull();
       expect(res.headers.get('X-Chaos-Mutation-Skipped')).toContain('not valid JSON');
+      expect(res.headers.get('X-Chaos-Executed-Fault')).toBe('latency');
       expect(await res.text()).toBe('<html>not json</html>');
       // Legacy token omitting source falls back to DIRECT_DATA_PLANE
       expect(insertedLogs[0]).toEqual(expect.objectContaining({
@@ -191,6 +251,7 @@ describe('Type Poisoning & 6-Tier Executed Fault Resolution (PD-003, PD-004, PD-
       );
       expect(res.status).toBe(200);
       expect(res.headers.get('X-Chaos-Mutilated')).toBe('Type Poisoning');
+      expect(res.headers.get('X-Chaos-Executed-Fault')).toBe('MUTATION:Type Poisoning');
       expect(JSON.parse(await res.text())).toEqual(['1_Poisoned', 'true']);
       expect(insertedLogs[0]).toEqual(expect.objectContaining({
         injectedFault: 'MUTATION:Type Poisoning',
@@ -214,6 +275,7 @@ describe('Type Poisoning & 6-Tier Executed Fault Resolution (PD-003, PD-004, PD-
       expect(res.status).toBe(200);
       expect(res.headers.get('X-Chaos-Mutilated')).toBeNull();
       expect(res.headers.get('X-Chaos-Mutation-Skipped')).toContain('No numeric or boolean');
+      expect(res.headers.get('X-Chaos-Executed-Fault')).toBe('NO_FAULT_TRIGGERED');
       expect(insertedLogs[0]).toEqual(expect.objectContaining({
         injectedFault: 'NO_FAULT_TRIGGERED',
         latencyMs: 0
@@ -230,12 +292,132 @@ describe('Type Poisoning & 6-Tier Executed Fault Resolution (PD-003, PD-004, PD-
         { CHAOS_JWT_SECRET: TEST_SECRET, DB: db as any }
       );
       expect(res.status).toBe(444);
+      expect(res.headers.get('X-Chaos-Executed-Fault')).toBe('DROP_444');
       expect(insertedLogs[0]).toEqual(expect.objectContaining({
         injectedFault: 'DROP_444',
         source: 'AGENT_API',
         statusCode: 444,
         latencyMs: 0
       }));
+    }
+
+    // 7. Unexpected EOF on empty body -> skipped (NO X-Chaos-Mutilated), X-Chaos-Executed-Fault=NO_FAULT_TRIGGERED
+    {
+      const { db, insertedLogs } = createCapturingDb();
+      globalThis.fetch = vi.fn().mockResolvedValueOnce(
+        new Response('', { status: 200, headers: { 'content-type': 'text/plain' } })
+      ) as unknown as typeof fetch;
+      const tok = await mintToken({ fault: 'latency', latency: 0, mutilationStrategy: 'Unexpected EOF', source: 'WEB_DASHBOARD' });
+      const res = await app.request(
+        'https://gateway.andrewwangdev.com/empty',
+        { headers: { 'X-Chaos-Token': tok } },
+        { CHAOS_JWT_SECRET: TEST_SECRET, DB: db as any }
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get('X-Chaos-Mutilated')).toBeNull();
+      expect(res.headers.get('X-Chaos-Mutation-Skipped')).toContain('empty');
+      expect(res.headers.get('X-Chaos-Executed-Fault')).toBe('NO_FAULT_TRIGGERED');
+      expect(await res.text()).toBe('');
+      expect(insertedLogs[0]).toEqual(expect.objectContaining({
+        injectedFault: 'NO_FAULT_TRIGGERED',
+        latencyMs: 0
+      }));
+    }
+
+    // 8. Upstream spoofing reserved x-panic-* / X-Chaos-* headers must be stripped and never pollute Gateway results
+    {
+      const { db, insertedLogs } = createCapturingDb();
+      globalThis.fetch = vi.fn().mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: 'plain' }), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'X-Chaos-Mutilated': 'Empty Shell',
+            'X-Chaos-Executed-Fault': 'DROP_444',
+            'X-Chaos-Reason': 'Forged Fail-Open',
+            'X-Chaos-Client-Context': 'Forged Context',
+            'x-panic-colo': 'FAKE_COLO',
+            'x-panic-t2': '99999'
+          }
+        })
+      ) as unknown as typeof fetch;
+      const tok = await mintToken({ fault: 'latency', latency: 0, mutilationStrategy: 'None', source: 'WEB_DASHBOARD' });
+      const res = await app.request(
+        'https://gateway.andrewwangdev.com/spoof',
+        { headers: { 'X-Chaos-Token': tok } },
+        { CHAOS_JWT_SECRET: TEST_SECRET, DB: db as any }
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get('X-Chaos-Mutilated')).toBeNull();
+      expect(res.headers.get('X-Chaos-Reason')).toBeNull();
+      expect(res.headers.get('X-Chaos-Client-Context')).toBeNull();
+      expect(res.headers.get('X-Chaos-Executed-Fault')).toBe('NO_FAULT_TRIGGERED');
+      expect(res.headers.get('x-panic-colo')).not.toBe('FAKE_COLO');
+      expect(res.headers.get('x-panic-t2')).toBe('0');
+      expect(insertedLogs[0]).toEqual(expect.objectContaining({
+        injectedFault: 'NO_FAULT_TRIGGERED'
+      }));
+    }
+
+    // 9. Synthetic short-circuit faults emit matching X-Chaos-Executed-Fault headers
+    for (const synthetic of ['502', '429', '444'] as const) {
+      const { db, insertedLogs } = createCapturingDb();
+      const tok = await mintToken({ fault: synthetic, source: 'AGENT_API' });
+      const res = await app.request(
+        `https://gateway.andrewwangdev.com/synth-${synthetic}`,
+        { headers: { 'X-Chaos-Token': tok } },
+        { CHAOS_JWT_SECRET: TEST_SECRET, DB: db as any }
+      );
+      expect(res.status).toBe(Number(synthetic));
+      expect(res.headers.get('X-Chaos-Executed-Fault')).toBe(synthetic);
+      expect(insertedLogs[0]).toEqual(expect.objectContaining({
+        injectedFault: synthetic
+      }));
+    }
+
+    // 10. Gateway internal processing exception after fetch() succeeds must return 500 and NOT log UPSTREAM_ERROR
+    {
+      const { db, insertedLogs } = createCapturingDb();
+      const brokenStream = new ReadableStream({
+        pull() {
+          throw new Error('simulated internal reader failure');
+        }
+      });
+      globalThis.fetch = vi.fn().mockResolvedValueOnce(
+        new Response(brokenStream, { status: 200, headers: { 'content-type': 'application/json' } })
+      ) as unknown as typeof fetch;
+      const tok = await mintToken({ fault: 'latency', latency: 0, mutilationStrategy: 'Type Poisoning', source: 'WEB_DASHBOARD' });
+      const res = await app.request(
+        'https://gateway.andrewwangdev.com/internal-err',
+        { headers: { 'X-Chaos-Token': tok } },
+        { CHAOS_JWT_SECRET: TEST_SECRET, DB: db as any }
+      );
+      expect(res.status).toBe(500);
+      expect(await res.text()).toContain('Internal Proxy Error');
+      expect(insertedLogs).toHaveLength(0);
+    }
+
+    // 11. Fail-Open passthrough internal error after fetch() succeeds must also return 500, NOT PASSTHROUGH_UPSTREAM_ERROR
+    {
+      const { db, insertedLogs } = createCapturingDb();
+      // Return a malformed Response-like object whose headers cloning throws inside Gateway processing
+      globalThis.fetch = vi.fn().mockResolvedValueOnce({
+        status: 200,
+        statusText: 'OK',
+        body: null,
+        get headers() {
+          throw new Error('simulated internal header processing error');
+        }
+      }) as unknown as typeof fetch;
+      const tok = await mintToken({ scope: 'Bots Only', fault: 'latency', latency: 0, source: 'WEB_DASHBOARD' });
+      const res = await app.request(
+        'https://gateway.andrewwangdev.com/internal-failopen-err',
+        { headers: { 'X-Chaos-Token': tok, 'User-Agent': 'Mozilla/5.0 Chrome/120' } },
+        { CHAOS_JWT_SECRET: TEST_SECRET, DB: db as any }
+      );
+      expect(res.status).toBe(500);
+      expect(await res.text()).toContain('Internal Proxy Error');
+      expect(insertedLogs).toHaveLength(0);
     }
   });
 });

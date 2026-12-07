@@ -21,10 +21,10 @@ A response is eligible for mutation when a matched `latency` policy selects a mu
 | Mode | Behavior |
 | :--- | :--- |
 | Empty Shell | Replaces the response body with a fixed JSON shell without reading the upstream body. |
-| Unexpected EOF | Keeps the first 70% of the decoded text and appends a simulated error marker. |
-| Type Poisoning | Parses JSON and converts numeric and boolean object fields to strings. Numeric values receive a `_Poisoned` suffix. The decoded text is returned unchanged if parsing or transformation fails. |
+| Unexpected EOF | Keeps the first 70% of non-empty decoded text and appends a simulated error marker. Skips empty bodies with `X-Chaos-Mutation-Skipped`. |
+| Type Poisoning | Parses JSON and converts numeric and boolean values across root primitives, arrays, and nested objects (preserving special property names such as `__proto__` as own keys without prototype mutation). Numeric values receive a `_Poisoned` suffix. Returns the original body unchanged with `X-Chaos-Mutation-Skipped` if parsing fails, nesting exceeds 64 levels, or no numeric/boolean values exist. |
 
-Unexpected EOF and Type Poisoning skip upstream bodies with a non-identity content encoding or bodies exceeding the 2 MiB read limit. The Gateway checks both declared length and bytes read. Skipped bodies pass through with `X-Chaos-Mutation-Skipped`. The mutation path uses `X-Chaos-Mutilated` to identify the selected mode. See the [response handler](../src/index.ts).
+Before setting its own headers, the Gateway strips all upstream-provided `x-panic-*` and `X-Chaos-*` headers. Unexpected EOF and Type Poisoning skip upstream bodies with a non-identity content encoding or bodies exceeding the 2 MiB read limit. The Gateway checks both declared length and bytes read. Skipped bodies pass through with `X-Chaos-Mutation-Skipped` and without `X-Chaos-Mutilated`. When a mutation succeeds, `X-Chaos-Mutilated` identifies the applied mode and `X-Chaos-Executed-Fault` / `ChaosLog.injectedFault` record `MUTATION:<mode>`. Upstream `fetch()` transport errors are isolated from Gateway-internal processing exceptions: only genuine upstream communication failures record `UPSTREAM_ERROR` or `PASSTHROUGH_UPSTREAM_ERROR` (HTTP 502), while internal processing failures return HTTP 500. See the [response handler](../src/index.ts).
 
 ## Audit events
 

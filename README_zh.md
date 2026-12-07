@@ -45,10 +45,11 @@ curl -i -H "X-Chaos-Token: $PANIC_TOKEN" \
 | `x-panic-w3` | 令牌内目标坐标或表示未设置的哨兵值；控制面可以使用离线 DB-IP 数据查询 |
 | `x-panic-t2` | 策略计算得到的注入延迟 |
 | `x-panic-t3` | 从开始上游 `fetch()` 到其返回响应时的耗时 |
+| `X-Chaos-Executed-Fault` | 与 `ChaosLog.injectedFault` 一致的网关权威实际执行结果（转发响应前已清除上游 `x-panic-*` / `X-Chaos-*` 头） |
 | `401` | 令牌缺失、无效、过期或被撤销 |
 | `503` | 撤销状态不可用且没有可接受的缓存 |
 
-通过 `tokenId`、`rayId`、`executedAt` 和 `statusCode` 关联事件。网关日志继承令牌签发来源。两种模式都记录 `statusCode=444`，概率丢包的 `injectedFault` 为 `"latency"`，直接 444 模式为 `"444"`。
+通过 `X-Chaos-Executed-Fault`、`tokenId`、`rayId`、`executedAt` 和 `statusCode` 关联事件。网关日志继承令牌签发来源（`WEB_DASHBOARD`、`AGENT_API`，无 `source` 的旧令牌回退为 `DIRECT_DATA_PLANE`）。两种丢包模式都记录 `statusCode=444`，概率丢包的 `injectedFault` 为 `"DROP_444"`，直接 444 模式为 `"444"`。
 
 控制面的 LGPA 结合入口 PoP 的地理位置、目标 IP 坐标和由 15 个节点组成的模拟拓扑，对考虑延迟的网络场景建模。
 

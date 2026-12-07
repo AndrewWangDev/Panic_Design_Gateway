@@ -21,10 +21,10 @@ Gateway 校验实验 JWT 的 HS256 签名、有效期和目标地址，再检查
 | 模式 | 行为 |
 | :--- | :--- |
 | Empty Shell | 无须读取上游正文，直接替换为固定的 JSON 空壳。 |
-| Unexpected EOF | 保留解码文本的前 70%，附加模拟错误标记。 |
-| Type Poisoning | 解析 JSON，将对象中的数字与布尔字段转换为字符串，数字值另加 `_Poisoned` 后缀。解析或转换失败时保留解码后的原文。 |
+| Unexpected EOF | 保留非空解码文本的前 70% 并附加模拟错误标记；空正文跳过变异并返回 `X-Chaos-Mutation-Skipped`。 |
+| Type Poisoning | 解析 JSON，将根节点、数组及嵌套对象中的数字与布尔值转换为字符串（使用无原型对象属性定义安全保留 `__proto__` 等特殊属性名），数字值另加 `_Poisoned` 后缀。解析失败、嵌套深度超过 64 层或无可变异值时原样返回并附带 `X-Chaos-Mutation-Skipped`。 |
 
-Unexpected EOF 和 Type Poisoning 会跳过使用非 identity 内容编码或超过 2 MiB 读取上限的正文。网关同时检查声明长度和已读字节数。跳过时透传正文，并添加 `X-Chaos-Mutation-Skipped`。进入变异处理时使用 `X-Chaos-Mutilated` 标识所选模式。详见[响应处理实现](../src/index.ts)。
+网关在写入自有诊断头之前会无条件清除上游响应中的 `x-panic-*` 与 `X-Chaos-*` 保留头。Unexpected EOF 和 Type Poisoning 会跳过非 identity 内容编码或超过 2 MiB 读取上限的正文，同时检查声明长度与已读字节数。跳过时透传正文并附带 `X-Chaos-Mutation-Skipped`（不设置 `X-Chaos-Mutilated`）；仅在实际完成变异时设置 `X-Chaos-Mutilated`，并将 `X-Chaos-Executed-Fault` 与 `ChaosLog.injectedFault` 记为 `MUTATION:<模式>`。上游 `fetch()` 通信异常与网关内部处理异常严格分离：仅真正的上游通信失败记录为 `UPSTREAM_ERROR` 或 `PASSTHROUGH_UPSTREAM_ERROR`（HTTP 502），网关内部处理异常返回 HTTP 500。详见[响应处理实现](../src/index.ts)。
 
 ## 审计事件
 
