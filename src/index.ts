@@ -2,6 +2,11 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { jwtVerify } from 'jose'
 import { purgeExpiredChaosLogs } from './retention'
+import {
+  applyTypePoisoning,
+  resolveExecutedFault,
+  type MutilationStrategyApplied
+} from './mutilation'
 
 type Bindings = {
   CHAOS_JWT_SECRET?: string
@@ -382,7 +387,7 @@ app.all('*', async (c) => {
 
     if (!failOpenMode) {
       if (fault === '502') {
-      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 502, latencyAdded: 0, rayId, edgeColo: currentColo });
+      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 502, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault: resolveExecutedFault({ failOpenMode: false, upstreamFailed: false, syntheticFault: '502', latencyAdded: 0 }) });
       return new Response(JSON.stringify({
         error: {
           code: "bad_gateway",
@@ -400,7 +405,7 @@ app.all('*', async (c) => {
     }
     if (fault === '504') {
       await new Promise(r => setTimeout(r, 2000));
-      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 504, latencyAdded: 2000, rayId, edgeColo: currentColo });
+      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 504, latencyAdded: 2000, rayId, edgeColo: currentColo, executedFault: resolveExecutedFault({ failOpenMode: false, upstreamFailed: false, syntheticFault: '504', latencyAdded: 2000 }) });
       return new Response(JSON.stringify({
         error: {
           code: "gateway_timeout",
@@ -417,7 +422,7 @@ app.all('*', async (c) => {
       });
     }
     if (fault === '429') {
-      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 429, latencyAdded: 0, rayId, edgeColo: currentColo });
+      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 429, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault: resolveExecutedFault({ failOpenMode: false, upstreamFailed: false, syntheticFault: '429', latencyAdded: 0 }) });
       return new Response(JSON.stringify({
         error: {
           code: "rate_limit_exceeded",
@@ -435,7 +440,7 @@ app.all('*', async (c) => {
       });
     }
     if (fault === '444') {
-      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 444, latencyAdded: 0, rayId, edgeColo: currentColo });
+      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 444, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault: resolveExecutedFault({ failOpenMode: false, upstreamFailed: false, syntheticFault: '444', latencyAdded: 0 }) });
       return new Response('', {
         status: 444,
         statusText: 'No Response',
@@ -453,7 +458,7 @@ app.all('*', async (c) => {
       }
       
       if (shouldDrop) {
-        logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 444, latencyAdded: 0, rayId, edgeColo: currentColo });
+        logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 444, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault: resolveExecutedFault({ failOpenMode: false, upstreamFailed: false, syntheticFault: 'DROP_444', latencyAdded: 0 }) });
         return new Response('', {
           status: 444,
           statusText: 'No Response',
@@ -584,6 +589,7 @@ app.all('*', async (c) => {
       const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
       const isNullBody = NULL_BODY_STATUSES.has(response.status) || c.req.method === 'HEAD';
       const MAX_MUTILATION_BYTES = 2 * 1024 * 1024; // 2MB Worker memory safety cap
+      let appliedMutilation: MutilationStrategyApplied | null = null;
 
       if (isNullBody) {
         resBody = null;
@@ -594,6 +600,7 @@ app.all('*', async (c) => {
           newHeaders.delete('content-encoding');
           newHeaders.set('content-type', 'application/json');
           newHeaders.set('X-Chaos-Mutilated', 'Empty Shell');
+          appliedMutilation = 'Empty Shell';
           resBody = JSON.stringify({
             data: null,
             items: [],
@@ -624,31 +631,17 @@ app.all('*', async (c) => {
 
                 if (mutilation === 'Unexpected EOF') {
                   newHeaders.set('X-Chaos-Mutilated', 'Unexpected EOF');
+                  appliedMutilation = 'Unexpected EOF';
                   const cutIndex = Math.floor(rawText.length * 0.7);
                   resBody = rawText.substring(0, cutIndex) + '\n\n... [ERR_TCP_RESET: CONNECTION_DROPPED_BY_PEER]';
                 } else if (mutilation === 'Type Poisoning') {
-                  newHeaders.set('X-Chaos-Mutilated', 'Type Poisoning');
-                  try {
-                    const ast = JSON.parse(rawText);
-                    const poison = (obj: any) => {
-                      if (Array.isArray(obj)) {
-                        obj.forEach(poison);
-                      } else if (obj && typeof obj === 'object') {
-                        for (const k in obj) {
-                          if (typeof obj[k] === 'number') {
-                            obj[k] = String(obj[k]) + "_Poisoned";
-                          } else if (typeof obj[k] === 'boolean') {
-                            obj[k] = String(obj[k]);
-                          } else if (typeof obj[k] === 'object') {
-                            poison(obj[k]);
-                          }
-                        }
-                      }
-                    };
-                    poison(ast);
-                    resBody = JSON.stringify(ast, null, 2);
-                  } catch {
-                    // Not JSON or depth overflow, fallback to rawText
+                  const poisonRes = applyTypePoisoning(rawText);
+                  if (poisonRes.mutated) {
+                    newHeaders.set('X-Chaos-Mutilated', 'Type Poisoning');
+                    appliedMutilation = 'Type Poisoning';
+                    resBody = poisonRes.body;
+                  } else {
+                    newHeaders.set('X-Chaos-Mutation-Skipped', poisonRes.skipReason || 'Type poisoning skipped');
                     resBody = rawText;
                   }
                 } else {
@@ -666,6 +659,13 @@ app.all('*', async (c) => {
         headers: newHeaders
       });
 
+      const executedFault = resolveExecutedFault({
+        failOpenMode,
+        upstreamFailed: false,
+        appliedMutilation,
+        latencyAdded: finalDelay
+      });
+
       // Start telemetry async with authentic upstream response status only AFTER successful new Response instantiation (PD-BUG-01)
       try {
         logTelemetryAsync(c, payload, {
@@ -674,7 +674,8 @@ app.all('*', async (c) => {
           statusCode: response.status,
           rayId,
           edgeColo: currentColo,
-          isFailOpen: failOpenMode
+          isFailOpen: failOpenMode,
+          executedFault
         });
       } catch (e: any) {
         console.error('Telemetry synchronous error:', e);
@@ -691,16 +692,32 @@ app.all('*', async (c) => {
       return newRes;
     } catch (err: any) {
       console.error('Panic Gateway Proxy Origin Error:', err);
+      const executedFault = resolveExecutedFault({
+        failOpenMode,
+        upstreamFailed: true,
+        appliedMutilation: null,
+        latencyAdded: finalDelay
+      });
       try {
         logTelemetryAsync(c, payload, {
           targetUrl: url.toString(),
           latencyAdded: finalDelay,
           statusCode: 502,
           rayId,
-          edgeColo: currentColo
+          edgeColo: currentColo,
+          isFailOpen: failOpenMode,
+          executedFault
         });
       } catch (e: any) {
         console.error('Telemetry synchronous error:', e);
+      }
+      const errHeaders: Record<string, string> = Object.assign(
+        { 'Content-Type': 'application/json' },
+        buildHeaders(finalDelay, 0)
+      );
+      if (failOpenMode) {
+        errHeaders['X-Chaos-Reason'] = `Policy Scope Mismatch (${failOpenReason})`;
+        errHeaders['X-Chaos-Client-Context'] = failOpenContext;
       }
       return new Response(JSON.stringify({
         error: {
@@ -714,7 +731,7 @@ app.all('*', async (c) => {
         }
       }, null, 2), { 
         status: 502,
-        headers: Object.assign({ 'Content-Type': 'application/json' }, buildHeaders(finalDelay, 0))
+        headers: errHeaders
       });
     }
   } catch (globalErr: any) {
@@ -745,6 +762,7 @@ interface TelemetryOptions {
   rayId?: string;
   edgeColo?: string;
   isFailOpen?: boolean;
+  executedFault?: string;
 }
 
 // Asynchronous Logging with backward-compatible schema fallback
@@ -753,7 +771,7 @@ function logTelemetryAsync(c: any, payload: any, options: TelemetryOptions = {})
     if (!c.env?.DB) return;
     const userId = payload.userId;
     const tokenId = payload.tokenId;
-    const fault = options.isFailOpen ? 'PASSTHROUGH' : payload.fault;
+    const fault = options.executedFault ?? (options.isFailOpen ? 'PASSTHROUGH' : payload.fault);
     const source = payload.source || 'DIRECT_DATA_PLANE';
     
     // Extract genuine JWT token hint from request or payload (PD-GW-01: Header first)
