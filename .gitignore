@@ -20,10 +20,8 @@ node_modules/
 .dev.vars*
 *.pem
 *.key
-gen.cjs
 wrangler.toml
 !wrangler.example.toml
-wrangler.toml.local_backup
 
 # logs
 logs/

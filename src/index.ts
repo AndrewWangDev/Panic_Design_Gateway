@@ -250,7 +250,7 @@ app.all('*', async (c) => {
     // Real-time DNS resolution & rebinding defense: ensure resolved IPs are not private
     let hostOnly = targetHost;
     if (targetHost.startsWith('[')) {
-      const m = targetHost.match(/^\[([0-9a-f:]+)\](?::(\d{1,5}))?$/);
+      const m = targetHost.match(/^\[([0-9a-fA-F:]+)\](?::(\d{1,5}))?$/);
       if (m) hostOnly = m[1];
     } else if (targetHost.includes(':') && !targetHost.includes('::') && targetHost.split(':').length === 2) {
       hostOnly = targetHost.split(':')[0];

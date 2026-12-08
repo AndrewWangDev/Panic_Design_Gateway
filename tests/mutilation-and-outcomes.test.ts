@@ -419,5 +419,29 @@ describe('Response Mutilation, Diagnostic Header Hygiene & 6-Tier Executed Fault
       expect(await res.text()).toContain('Internal Proxy Error');
       expect(insertedLogs).toHaveLength(0);
     }
+
+    // 12. Uppercase bracketed IPv6 targetHost with port passes host extraction and DNS safety cleanly
+    {
+      const { db } = createCapturingDb();
+      let capturedUrl = '';
+      globalThis.fetch = vi.fn().mockImplementationOnce(async (input: RequestInfo | URL) => {
+        capturedUrl = input instanceof Request ? input.url : String(input);
+        return new Response('ok', { status: 200 });
+      }) as unknown as typeof fetch;
+      const tok = await mintToken({
+        targetHost: '[2606:4700:4700::ABCD]:8443',
+        fault: 'latency',
+        latency: 0,
+        source: 'WEB_DASHBOARD'
+      });
+      const res = await app.request(
+        'https://gateway.andrewwangdev.com/v6-upper',
+        { headers: { 'X-Chaos-Token': tok } },
+        { CHAOS_JWT_SECRET: TEST_SECRET, DB: db as any }
+      );
+      expect(res.status).toBe(200);
+      expect(capturedUrl).toContain('[2606:4700:4700::abcd]:8443');
+      expect(res.headers.get('X-Chaos-Executed-Fault')).toBe('NO_FAULT_TRIGGERED');
+    }
   });
 });
