@@ -1,8 +1,48 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import app, { isSafeTargetHost, isPrivateIp, sanitizeTargetUrl, _clearRevocationCache, checkDomainDnsSafety, checkTokenRateLimit, _getTelemetryThrottleCacheSize, _getDnsCacheEntry } from '../src/index';
 import { SignJWT } from 'jose';
 
 const TEST_SECRET = 'mock-test-secret-for-vitest-suite-only-hs256-signature-key-256bit';
+const realGlobalFetch = globalThis.fetch;
+
+function createDefaultGatewayFetchMock(): typeof fetch {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const urlStr = typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input.url;
+
+    const parsed = new URL(urlStr);
+
+    if (parsed.hostname === 'cloudflare-dns.com' && parsed.pathname === '/dns-query') {
+      const domain = parsed.searchParams.get('name') ?? 'jsonplaceholder.typicode.com';
+      const recordType = (parsed.searchParams.get('type') ?? 'A').toUpperCase();
+      if (recordType === 'A') {
+        return new Response(
+          JSON.stringify({
+            Status: 0,
+            Answer: [{ name: domain, type: 1, data: '93.184.216.34' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/dns-json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ Status: 0 }),
+        { status: 200, headers: { 'content-type': 'application/dns-json' } },
+      );
+    }
+
+    if (parsed.hostname === 'jsonplaceholder.typicode.com') {
+      return new Response(
+        JSON.stringify({ ok: true }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+
+    throw new Error(`Unexpected external fetch in unit test: ${urlStr}`);
+  }) as unknown as typeof fetch;
+}
 
 async function generateTestToken(overrides: Record<string, any> = {}, secretStr: string = TEST_SECRET) {
   const secret = new TextEncoder().encode(secretStr);
@@ -98,6 +138,11 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
   beforeEach(() => {
     _clearRevocationCache();
     vi.clearAllMocks();
+    globalThis.fetch = createDefaultGatewayFetchMock();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = realGlobalFetch;
   });
 
   const defaultMockDb = {
@@ -1000,5 +1045,28 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     });
     expect(tpeRes.status).toBe(502);
     expect(tpeRes.headers.get('x-panic-w1')).toBe('121.5654,25.033');
+  });
+
+  it('resolves default DoH and test upstream deterministically without hitting external networks', async () => {
+    const token = await generateTestToken({
+      targetHost: 'jsonplaceholder.typicode.com',
+      fault: 'latency',
+      latency: 0,
+      jitter: 0,
+    });
+    const res = await app.request('https://gateway.andrewwangdev.com/todos/1', {
+      headers: { 'X-Chaos-Token': token },
+    }, {
+      CHAOS_JWT_SECRET: TEST_SECRET,
+      DB: defaultMockDb as any,
+    });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(globalThis.fetch).toHaveBeenCalled();
+
+    // Unmocked external URLs must fail fast instead of calling the live internet
+    await expect(globalThis.fetch('https://unmocked.example.org/probe')).rejects.toThrow(
+      'Unexpected external fetch in unit test: https://unmocked.example.org/probe',
+    );
   });
 });
