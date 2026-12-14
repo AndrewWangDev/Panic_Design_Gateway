@@ -55,7 +55,7 @@ curl -i -H "X-Chaos-Token: $PANIC_TOKEN" \
 
 ## 自主部署
 
-需要 Node.js 22.12+、Cloudflare Workers、D1，以及已配置的 [Panic Design 控制面](https://github.com/AndrewWangDev/Panic_Design)。
+需要 Node.js 22.19+、Cloudflare Workers、D1，以及已配置的 [Panic Design 控制面](https://github.com/AndrewWangDev/Panic_Design)。
 
 ```bash
 git clone https://github.com/AndrewWangDev/Panic_Design_Gateway.git

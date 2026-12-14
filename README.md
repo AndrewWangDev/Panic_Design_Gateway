@@ -55,7 +55,7 @@ In the control plane, LGPA models latency-aware network scenarios using ingress 
 
 ## Self-hosting
 
-Requires Node.js 22.12+, Cloudflare Workers, D1, and a configured [Panic Design control plane](https://github.com/AndrewWangDev/Panic_Design).
+Requires Node.js 22.19+, Cloudflare Workers, D1, and a configured [Panic Design control plane](https://github.com/AndrewWangDev/Panic_Design).
 
 ```bash
 git clone https://github.com/AndrewWangDev/Panic_Design_Gateway.git

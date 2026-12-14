@@ -19,7 +19,7 @@ Request with chaos JWT
 ## Local Development Setup
 
 ### Prerequisites
-* **Node.js**: `22.12+`
+* **Node.js**: `22.19+`
 * **npm**: `v10.x` or later
 * **Cloudflare Wrangler**: use the version installed by `npm ci`
 
