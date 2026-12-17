@@ -62,6 +62,7 @@ git clone https://github.com/AndrewWangDev/Panic_Design_Gateway.git
 cd Panic_Design_Gateway
 npm ci
 cp wrangler.example.toml wrangler.toml
+cp .dev.vars.example .dev.vars
 ```
 
 绑定与控制面相同的 D1 数据库，应用对应 Schema 迁移：
@@ -73,7 +74,7 @@ database_name = "panic_design"
 database_id = "<your-d1-database-id>"
 ```
 
-配置与控制面一致的专用 `CHAOS_JWT_SECRET`。本地开发使用 `.dev.vars`，生产环境使用 Wrangler 配置密钥：
+配置与控制面一致的专用 `CHAOS_JWT_SECRET`。本地开发参考 [`.dev.vars.example`](.dev.vars.example) 配置 `.dev.vars`，生产环境使用 Wrangler 配置密钥：
 
 ```bash
 npx wrangler secret put CHAOS_JWT_SECRET
@@ -95,7 +96,7 @@ npm run deploy    # 生产部署
 
 ## 工程验证
 
-2026-12-04，[`be5b79e` 的 CI](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47335568461) 通过了全部 50 项测试和类型检查。
+2026-12-17，[`abfc7b1` 的 CI](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/49996804377) 通过了全部 56 项测试和类型检查。
 
 请参阅[工程文档](docs/engineering.zh-CN.md)，了解实现细节及验证结果。
 

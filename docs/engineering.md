@@ -43,6 +43,6 @@ npm test
 npx tsc --noEmit
 ```
 
-Tests involving external DNS and upstream requests can be network-sensitive. On 2026-12-04, [CI at `be5b79e`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47335568461) passed typechecking and all 50 tests.
+Default unit tests mock DoH and upstream fetches so the suite runs deterministically without external network dependencies. On 2026-12-17, [CI at `abfc7b1`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/49996804377) passed typechecking and all 56 tests in 3 files.
 
 See the [control-plane engineering notes](https://github.com/AndrewWangDev/Panic_Design/blob/main/docs/engineering.md) for audit correlation and LGPA.

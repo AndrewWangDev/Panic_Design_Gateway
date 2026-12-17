@@ -4,5 +4,5 @@ contact_links:
     url: "https://github.com/AndrewWangDev/Panic_Design_Gateway/security/advisories/new"
     about: "Report edge gateway vulnerabilities privately under Coordinated Vulnerability Disclosure."
   - name: "💬 Community Discussions & Questions"
-    url: "https://github.com/AndrewWangDev/panic_design/discussions"
+    url: "https://github.com/AndrewWangDev/Panic_Design/discussions"
     about: "Discuss global chaos architecture, edge deployments, and roadmap proposals."

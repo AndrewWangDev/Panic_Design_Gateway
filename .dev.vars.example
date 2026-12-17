@@ -1,0 +1,3 @@
+# Local development secret for Cloudflare Workers (Wrangler reads .dev.vars automatically).
+# Set this to the same dedicated 32-byte random hex signing key used by the Control Plane.
+CHAOS_JWT_SECRET="replace-with-dedicated-32-byte-random-hex-secret-matching-control-plane"

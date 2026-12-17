@@ -43,6 +43,6 @@ npm test
 npx tsc --noEmit
 ```
 
-涉及外部 DNS 和上游请求的测试可能受到网络环境影响。2026-12-04，[`be5b79e` 的 CI](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47335568461)通过了类型检查和全部 50 项测试。
+默认单元测试通过内置 Mock 隔离 DoH 与上游请求，可在无外部网络依赖的环境下稳定复现。2026-12-17，[`abfc7b1` 的 CI](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/49996804377) 通过了类型检查和 3 个文件中的全部 56 项测试。
 
 审计关联与 LGPA 详见[控制面工程说明](https://github.com/AndrewWangDev/Panic_Design/blob/main/docs/engineering.zh-CN.md)。

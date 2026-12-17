@@ -2,7 +2,7 @@
 
 Thank you for contributing to the **Panic Design Gateway**!
 
-The Gateway is the data plane for [panic.design](https://panic.andrewwangdev.com), built with [Hono](https://hono.dev) on Cloudflare Workers.
+The Gateway is the data plane for [Panic Design](https://panic.andrewwangdev.com), built with [Hono](https://hono.dev) on Cloudflare Workers.
 
 ---
 
@@ -31,11 +31,12 @@ npm ci
 ```
 
 ### 2. Environment Configuration
-Copy the template configuration:
+Copy the starter configuration templates:
 ```bash
 cp wrangler.example.toml wrangler.toml
+cp .dev.vars.example .dev.vars
 ```
-Configure `.dev.vars` for local development:
+Update `.dev.vars` (based on [`.dev.vars.example`](../.dev.vars.example)) for local development:
 ```env
 CHAOS_JWT_SECRET="your-32-byte-hex-random-secret"
 ```

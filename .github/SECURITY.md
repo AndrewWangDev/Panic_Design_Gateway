@@ -2,11 +2,11 @@
 
 ## Supported Versions
 
-The supported release series for Panic Design Gateway is **0.1.x**.
+Security fixes are provided for the current release series (**1.x**) and the latest `main` branch of **Panic Design Gateway**.
 
 | Version | Security support |
 | :--- | :--- |
-| 0.1.x | Supported |
+| `1.x` / `main` | Supported |
 | Earlier releases | Unsupported |
 
 ---

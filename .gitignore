@@ -18,6 +18,7 @@ node_modules/
 # env & secrets
 .env*
 .dev.vars*
+!.dev.vars.example
 *.pem
 *.key
 wrangler.toml

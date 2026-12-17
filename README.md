@@ -62,6 +62,7 @@ git clone https://github.com/AndrewWangDev/Panic_Design_Gateway.git
 cd Panic_Design_Gateway
 npm ci
 cp wrangler.example.toml wrangler.toml
+cp .dev.vars.example .dev.vars
 ```
 
 Bind the same D1 database used by the control plane, and apply the applicable schema migrations:
@@ -73,7 +74,7 @@ database_name = "panic_design"
 database_id = "<your-d1-database-id>"
 ```
 
-Configure the dedicated `CHAOS_JWT_SECRET` to match the control plane. Use `.dev.vars` for local development, and Wrangler for production secrets:
+Configure the dedicated `CHAOS_JWT_SECRET` to match the control plane. Use [`.dev.vars.example`](.dev.vars.example) as a template for local `.dev.vars`, and Wrangler for production secrets:
 
 ```bash
 npx wrangler secret put CHAOS_JWT_SECRET
@@ -95,7 +96,7 @@ Purpose-built for controlled, HTTP-level resilience experiments. Use only author
 
 ## Verification
 
-[50/50 tests passed at `be5b79e`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/47335568461) on 2026-12-04, alongside typechecking.
+[56/56 tests passed at `abfc7b1`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/49996804377) on 2026-12-17, alongside typechecking.
 
 Explore the [engineering documentation](docs/engineering.md) for implementation details and verification results.
 
