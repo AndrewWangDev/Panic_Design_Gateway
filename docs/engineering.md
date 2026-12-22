@@ -6,7 +6,7 @@
 
 The Gateway checks the experiment JWT's HS256 signature, expiry, and destination, then evaluates revocation and the injection scope. `Global` scope covers all authorized requests. Other supported scopes use request metadata. Requests outside the configured scope pass through without the selected fault after the authorization and destination checks. The Gateway removes experiment credentials before forwarding and does not follow redirects automatically.
 
-The destination checks reject private or otherwise sensitive IP addresses. For hostnames, the Gateway checks DNS answers before forwarding. Workers `fetch()` resolves the hostname separately and offers no socket-level IP pinning to the checked address. A DNS answer can change between validation and connection. See the [request handler](../src/index.ts).
+The destination checks reject private or otherwise sensitive IP addresses, official gateway domains, the Gateway's own incoming request hostname / `Host` header, and any configured self-domain aliases (`GATEWAY_SELF_HOSTS`, `SELF_DOMAINS`, `DATA_PLANE_URL`, `CONTROL_PLANE_URL`). Upstream URLs are constructed from the validated origin with explicit pathname/search assignment and post-construction re-validation so special paths (including leading double-slash paths) preserve the validated destination host. For hostnames, the Gateway checks DNS answers before forwarding. Workers `fetch()` resolves the hostname separately and offers no socket-level IP pinning to the checked address. A DNS answer can change between validation and connection. See the [request handler](../src/index.ts).
 
 ### Token revocation
 

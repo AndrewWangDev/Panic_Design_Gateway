@@ -13,6 +13,10 @@ import {
 type Bindings = {
   CHAOS_JWT_SECRET?: string
   DB: D1Database
+  GATEWAY_SELF_HOSTS?: string
+  SELF_DOMAINS?: string
+  DATA_PLANE_URL?: string
+  CONTROL_PLANE_URL?: string
 }
 
 /**
@@ -243,9 +247,12 @@ app.all('*', async (c) => {
       }, 429);
     }
 
-    // Zero-Trust Second-Layer SSRF Defense: parse and validate target host against private networks
+    const incomingReqUrl = new URL(c.req.url);
+    const blockedSelfHosts = collectGatewaySelfHosts(incomingReqUrl, c.env, c.req.header('host'));
+
+    // Zero-Trust Second-Layer SSRF Defense: parse and validate target host against private networks and self domains
     const parsedTarget = parseTargetHost(targetHost);
-    if (!parsedTarget || !isSafeTargetHost(targetHost)) {
+    if (!parsedTarget || !isSafeTargetHost(targetHost, blockedSelfHosts)) {
       return c.text('Panic Gateway: Forbidden Target Host (SSRF Blocked)', 400)
     }
 
@@ -381,8 +388,7 @@ app.all('*', async (c) => {
     const rayId = c.req.header('cf-ray') || 'unknown';
     const rayColo = rayId.includes('-') ? rayId.split('-')[1]?.toUpperCase() : null;
     const currentColo = (c.req.raw.cf?.colo as string) || rayColo || 'EDGE';
-    const incomingReqUrl = new URL(c.req.url);
-    const validatedUpstreamUrl = buildValidatedUpstreamUrl(parsedTarget, incomingReqUrl);
+    const validatedUpstreamUrl = buildValidatedUpstreamUrl(parsedTarget, incomingReqUrl, blockedSelfHosts);
     if (!validatedUpstreamUrl) {
       return c.text('Panic Gateway: Forbidden Target Host (SSRF Blocked)', 400);
     }
@@ -1121,17 +1127,76 @@ export function parseTargetHost(rawHost: string): ParsedHost | null {
 }
 
 /**
+ * Extracts normalized lowercase hostnames from URLs, host[:port] tokens, or comma/whitespace-delimited lists.
+ */
+export function extractNormalizedHostnames(rawValues: Array<string | undefined | null>): Set<string> {
+  const hosts = new Set<string>();
+  for (const raw of rawValues) {
+    if (typeof raw !== 'string') continue;
+    const tokens = raw.split(/[\s,;]+/);
+    for (const token of tokens) {
+      const trimmed = token.trim().toLowerCase();
+      if (!trimmed) continue;
+      if (trimmed.includes('://')) {
+        try {
+          const parsedUrl = new URL(trimmed);
+          const cleanHost = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+          if (cleanHost) hosts.add(cleanHost);
+        } catch {
+          // Ignore malformed URL entries
+        }
+        continue;
+      }
+      const parsed = parseTargetHost(trimmed);
+      if (parsed?.hostname) {
+        hosts.add(parsed.hostname.toLowerCase().replace(/\.+$/, ''));
+      } else if (/^[a-z0-9.-]+$/.test(trimmed)) {
+        hosts.add(trimmed.replace(/\.+$/, ''));
+      }
+    }
+  }
+  return hosts;
+}
+
+/**
+ * Collects all self-hosted and ingress hostnames that the Gateway must never forward to.
+ */
+export function collectGatewaySelfHosts(
+  incomingReqUrl: URL,
+  env?: Partial<Bindings>,
+  hostHeader?: string | null
+): Set<string> {
+  return extractNormalizedHostnames([
+    incomingReqUrl.hostname,
+    hostHeader,
+    env?.GATEWAY_SELF_HOSTS,
+    env?.SELF_DOMAINS,
+    env?.DATA_PLANE_URL,
+    env?.CONTROL_PLANE_URL
+  ]);
+}
+
+/**
  * Constructs an upstream HTTPS URL from scratch using a validated ParsedHost and
  * performs post-construction Fail-Closed verification to guarantee the outbound URL
- * never silently falls back to the Gateway host or an unexpected scheme/origin.
+ * never silently falls back to the Gateway host or an unexpected scheme/origin,
+ * while preserving valid request paths (including leading double-slash paths).
  */
-export function buildValidatedUpstreamUrl(parsedTarget: ParsedHost, incomingReqUrl: URL): URL | null {
+export function buildValidatedUpstreamUrl(
+  parsedTarget: ParsedHost,
+  incomingReqUrl: URL,
+  extraBlockedHosts?: Iterable<string>
+): URL | null {
   const hostForUrl = parsedTarget.isIpv6 ? `[${parsedTarget.hostname}]` : parsedTarget.hostname;
   const origin = parsedTarget.port ? `https://${hostForUrl}:${parsedTarget.port}` : `https://${hostForUrl}`;
 
   let url: URL;
   try {
-    url = new URL(`${incomingReqUrl.pathname}${incomingReqUrl.search}`, origin);
+    // Assign pathname and search onto the pre-validated origin so paths like `//v1/items`
+    // are never interpreted as protocol-relative URLs that override the upstream host.
+    url = new URL(origin);
+    url.pathname = incomingReqUrl.pathname;
+    url.search = incomingReqUrl.search;
   } catch {
     return null;
   }
@@ -1158,12 +1223,12 @@ export function buildValidatedUpstreamUrl(parsedTarget: ParsedHost, incomingReqU
     for (let i = 0; i < 8; i++) {
       if (expectedWords[i] !== actualWords[i]) return null;
     }
-    if (isPrivateIp(url.hostname)) return null;
+    if (!isSafeTargetHost(url.hostname, extraBlockedHosts)) return null;
   } else {
     if (url.hostname.toLowerCase() !== parsedTarget.hostname) {
       return null;
     }
-    if (!isSafeTargetHost(url.hostname)) {
+    if (!isSafeTargetHost(url.hostname, extraBlockedHosts)) {
       return null;
     }
   }
@@ -1173,14 +1238,20 @@ export function buildValidatedUpstreamUrl(parsedTarget: ParsedHost, incomingReqU
 
 /**
  * Zero-Trust Second-Layer Guardrail:
- * Validates target host to prevent SSRF against loopback, cloud metadata, or private RFC1918 subnets.
+ * Validates target host to prevent SSRF against loopback, cloud metadata, private RFC1918 subnets,
+ * official service domains, or self-hosted Gateway/Control Plane domains.
  * Mirrors the Control Plane target host acceptance contract exactly.
  */
-export function isSafeTargetHost(rawHost: string): boolean {
+export function isSafeTargetHost(rawHost: string, extraBlockedHosts?: Iterable<string>): boolean {
   const parsed = parseTargetHost(rawHost);
   if (!parsed) return false;
 
   const { hostname, isIpv6, isIp } = parsed;
+
+  if (extraBlockedHosts) {
+    const normalizedBlocked = extractNormalizedHostnames(Array.from(extraBlockedHosts));
+    if (normalizedBlocked.has(hostname)) return false;
+  }
 
   // 1. IPv6 address (bracketed or bare)
   if (isIpv6) {

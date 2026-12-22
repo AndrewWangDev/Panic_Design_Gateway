@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import app, { isSafeTargetHost, isPrivateIp, parseTargetHost, buildValidatedUpstreamUrl, sanitizeTargetUrl, _clearRevocationCache, checkDomainDnsSafety, checkTokenRateLimit, _getTelemetryThrottleCacheSize, _getDnsCacheEntry } from '../src/index';
+import app, { isSafeTargetHost, isPrivateIp, parseTargetHost, buildValidatedUpstreamUrl, sanitizeTargetUrl, collectGatewaySelfHosts, _clearRevocationCache, checkDomainDnsSafety, checkTokenRateLimit, _getTelemetryThrottleCacheSize, _getDnsCacheEntry } from '../src/index';
 import { SignJWT } from 'jose';
 
 const TEST_SECRET = 'mock-test-secret-for-vitest-suite-only-hs256-signature-key-256bit';
@@ -1321,5 +1321,134 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     expect(noContentRes.status).toBe(204);
     expect(noContentRes.headers.get('X-Chaos-Mutilated')).toBeNull();
     expect(noContentRes.headers.get('X-Chaos-Mutation-Skipped')).toBe('Null-body response cannot be mutated');
+  });
+
+  it('blocks self-hosted ingress hostname, Host header, and configured self-domain aliases from becoming forwarding targets', async () => {
+    const outboundTargets: string[] = [];
+    vi.mocked(globalThis.fetch).mockImplementation(async (input: any) => {
+      const urlStr = typeof input === 'string' ? input : input?.url || '';
+      if (urlStr.includes('cloudflare-dns.com/dns-query')) {
+        return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '93.184.216.34' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/dns-json' }
+        });
+      }
+      outboundTargets.push(urlStr);
+      return new Response('ok', { status: 200 });
+    });
+
+    const selfHostedEnv = {
+      CHAOS_JWT_SECRET: TEST_SECRET,
+      DB: defaultMockDb as any,
+      GATEWAY_SELF_HOSTS: 'edge-alias.selfhosted.example, backup-gw.selfhosted.example.',
+      DATA_PLANE_URL: 'https://primary-gw.selfhosted.example:8443',
+      CONTROL_PLANE_URL: 'https://cp.selfhosted.example',
+    };
+
+    const blockedTargets = [
+      'gateway.andrewwangdev.com',
+      'gateway.panic.design',
+      'ingress.selfhosted.example',
+      'host-header.selfhosted.example',
+      'edge-alias.selfhosted.example',
+      'backup-gw.selfhosted.example',
+      'primary-gw.selfhosted.example:8443',
+      'cp.selfhosted.example',
+    ];
+
+    for (const target of blockedTargets) {
+      const token = await generateTestToken({
+        tokenId: `tok-self-${target}-${Math.random().toString(36).slice(2)}`,
+        targetHost: target,
+        fault: 'latency',
+        latency: 0,
+        jitter: 0,
+      });
+
+      const res = await app.request('https://ingress.selfhosted.example/api/ping', {
+        method: 'GET',
+        headers: {
+          Host: 'host-header.selfhosted.example',
+          'X-Chaos-Token': token,
+        }
+      }, selfHostedEnv);
+
+      expect(res.status).toBe(400);
+      expect(await res.text()).toBe('Panic Gateway: Forbidden Target Host (SSRF Blocked)');
+    }
+
+    // No blocked self-host should ever reach outbound fetch
+    expect(outboundTargets).toEqual([]);
+
+    // Direct helper verification: buildValidatedUpstreamUrl rejects configured self hosts
+    const collectedSelf = collectGatewaySelfHosts(
+      new URL('https://ingress.selfhosted.example/v1'),
+      selfHostedEnv,
+      'host-header.selfhosted.example'
+    );
+    expect(isSafeTargetHost('edge-alias.selfhosted.example', collectedSelf)).toBe(false);
+    const aliasParsed = parseTargetHost('edge-alias.selfhosted.example');
+    expect(aliasParsed).not.toBeNull();
+    expect(
+      buildValidatedUpstreamUrl(aliasParsed!, new URL('https://ingress.selfhosted.example/v1'), collectedSelf)
+    ).toBeNull();
+  });
+
+  it('preserves special valid paths (including leading //) without altering validated target host and strips token query parameter', async () => {
+    const capturedOutboundUrls: string[] = [];
+    vi.mocked(globalThis.fetch).mockImplementation(async (input: any) => {
+      const urlStr = typeof input === 'string' ? input : input?.url || '';
+      if (urlStr.includes('cloudflare-dns.com/dns-query')) {
+        return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '93.184.216.34' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/dns-json' }
+        });
+      }
+      capturedOutboundUrls.push(urlStr);
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    });
+
+    const token = await generateTestToken({
+      tokenId: `tok-path-${Date.now()}`,
+      targetHost: 'api.example.com',
+      fault: 'latency',
+      latency: 0,
+      jitter: 0,
+    });
+
+    // Request with protocol-relative-like path `//v1/items` and query params including `token`
+    const apiParsed = parseTargetHost('api.example.com');
+    expect(apiParsed).not.toBeNull();
+    const built = buildValidatedUpstreamUrl(
+      apiParsed!,
+      new URL(`https://gw.selfhosted.example//v1/items?token=${encodeURIComponent(token)}&page=2`),
+      ['gw.selfhosted.example']
+    );
+    expect(built).not.toBeNull();
+    expect(built!.hostname).toBe('api.example.com');
+    expect(built!.pathname).toBe('//v1/items');
+    expect(built!.searchParams.get('token')).toBeNull();
+    expect(built!.searchParams.get('page')).toBe('2');
+
+    // End-to-end live Hono request capturing exact outbound URL passed to fetch
+    const res = await app.request(
+      `https://gw.selfhosted.example//v1/items?token=${encodeURIComponent(token)}&page=2`,
+      { method: 'GET' },
+      {
+        CHAOS_JWT_SECRET: TEST_SECRET,
+        DB: defaultMockDb as any,
+      }
+    );
+    expect(res.status).toBe(200);
+    expect(capturedOutboundUrls).toHaveLength(1);
+    const actualOut = new URL(capturedOutboundUrls[0]);
+    expect(actualOut.protocol).toBe('https:');
+    expect(actualOut.hostname).toBe('api.example.com');
+    expect(actualOut.pathname).toBe('//v1/items');
+    expect(actualOut.searchParams.get('token')).toBeNull();
+    expect(actualOut.searchParams.get('page')).toBe('2');
   });
 });

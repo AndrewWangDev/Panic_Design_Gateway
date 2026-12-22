@@ -1,3 +1,8 @@
 # Local development secret for Cloudflare Workers (Wrangler reads .dev.vars automatically).
 # Set this to the same dedicated 32-byte random hex signing key used by the Control Plane.
 CHAOS_JWT_SECRET="replace-with-dedicated-32-byte-random-hex-secret-matching-control-plane"
+
+# Optional: comma-separated self-hosted Gateway or Control Plane hostnames blocked from becoming forwarding targets.
+# Incoming request hostname and Host header are always blocked automatically.
+# GATEWAY_SELF_HOSTS="gateway.example.com,edge-alias.example.com"
+# CONTROL_PLANE_URL="https://panic.example.com"

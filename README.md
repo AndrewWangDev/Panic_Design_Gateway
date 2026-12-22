@@ -65,21 +65,26 @@ cp wrangler.example.toml wrangler.toml
 cp .dev.vars.example .dev.vars
 ```
 
-Bind the same D1 database used by the control plane. The shared D1 migration files (`0001`–`0005`) live in the [control plane repository (`prisma/migrations/`)](https://github.com/AndrewWangDev/Panic_Design/tree/main/prisma/migrations) and must be applied from that checkout (`npx wrangler d1 migrations apply DB --local` for local dev or `--remote` for production) before running the Gateway. Clean initialization from `0001` through `0005` is supported (in-place upgrades from pre-quota `0001`-only databases with existing user rows are not supported):
+Bind the same D1 database used by the control plane (`database_name` and `database_id` must match). The shared D1 migration files (`0001`–`0005`) live in the [control plane repository (`prisma/migrations/`)](https://github.com/AndrewWangDev/Panic_Design/tree/main/prisma/migrations) and must be applied from that checkout before running the Gateway. Clean initialization from `0001` through `0005` is supported (in-place upgrades from pre-quota `0001`-only databases with existing user rows are not supported):
 
 ```toml
 [[d1_databases]]
 binding = "DB"
 database_name = "panic_design"
-database_id = "<your-d1-database-id>"
+database_id = "<same-d1-database-id-as-control-plane>"
 ```
 
-Configure the dedicated `CHAOS_JWT_SECRET` to match the control plane. Use [`.dev.vars.example`](.dev.vars.example) as a template for local `.dev.vars`, and Wrangler for production secrets:
+Configure the dedicated `CHAOS_JWT_SECRET` to match the control plane (and optional `GATEWAY_SELF_HOSTS` / `CONTROL_PLANE_URL` aliases to block self-hosted forwarding loops). Use [`.dev.vars.example`](.dev.vars.example) as a template for local `.dev.vars`, and Wrangler for production secrets.
+
+For **local dual-Worker testing** with the Control Plane, pass the exact same `--persist-to` directory used when running migrations and `opennextjs-cloudflare preview` in the Control Plane checkout, and set `DATA_PLANE_URL="http://127.0.0.1:8788"` in Control Plane `.dev.vars`:
 
 ```bash
+# Local development sharing D1 with the Control Plane (after applying migrations with --persist-to ../.panic-d1-state)
+npx wrangler dev --persist-to ../.panic-d1-state --port 8788
+
+# Production deployment
 npx wrangler secret put CHAOS_JWT_SECRET
-npm run dev       # after local configuration
-npm run deploy    # production deployment
+npm run deploy
 ```
 
 Review optional custom domains in [`wrangler.example.toml`](wrangler.example.toml). See [Audit log retention](docs/engineering.md#audit-log-retention) for scheduled cleanup.

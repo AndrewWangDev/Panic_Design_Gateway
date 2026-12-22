@@ -65,21 +65,26 @@ cp wrangler.example.toml wrangler.toml
 cp .dev.vars.example .dev.vars
 ```
 
-绑定与控制面相同的 D1 数据库。共享 D1 迁移 SQL 文件（`0001`–`0005`）统一维护在[控制面仓库的 `prisma/migrations/`](https://github.com/AndrewWangDev/Panic_Design/tree/main/prisma/migrations) 目录中，启动或部署网关前需先在控制面仓库执行 `npx wrangler d1 migrations apply DB --local`（本地）或 `--remote`（生产）。支持从空库按 `0001`–`0005` 全量初始化（不支持从仅含 `0001` 且已有用户数据的早期数据库原地升级）：
+绑定与控制面完全相同的 D1 数据库（`database_name` 与 `database_id` 必须一致）。共享 D1 迁移 SQL 文件（`0001`–`0005`）统一维护在[控制面仓库的 `prisma/migrations/`](https://github.com/AndrewWangDev/Panic_Design/tree/main/prisma/migrations) 目录中，启动或部署网关前需先在控制面仓库执行迁移。支持从空库按 `0001`–`0005` 全量初始化（不支持从仅含 `0001` 且已有用户数据的早期数据库原地升级）：
 
 ```toml
 [[d1_databases]]
 binding = "DB"
 database_name = "panic_design"
-database_id = "<your-d1-database-id>"
+database_id = "<与控制面一致的-d1-database-id>"
 ```
 
-配置与控制面一致的专用 `CHAOS_JWT_SECRET`。本地开发参考 [`.dev.vars.example`](.dev.vars.example) 配置 `.dev.vars`，生产环境使用 Wrangler 配置密钥：
+配置与控制面一致的专用 `CHAOS_JWT_SECRET`（可选配置 `GATEWAY_SELF_HOSTS` / `CONTROL_PLANE_URL` 阻止自托管别名自环转发）。本地开发参考 [`.dev.vars.example`](.dev.vars.example) 配置 `.dev.vars`，生产环境使用 Wrangler 配置密钥。
+
+如需在**本地与控制面双 Worker 联调**，请使用与控制面迁移和 `opennextjs-cloudflare preview` 完全相同的 `--persist-to` 目录，并在控制面 `.dev.vars` 中设置 `DATA_PLANE_URL="http://127.0.0.1:8788"`：
 
 ```bash
+# 本地启动并与控制面共享 D1（需先在控制面使用 --persist-to ../.panic-d1-state 完成迁移）
+npx wrangler dev --persist-to ../.panic-d1-state --port 8788
+
+# 生产部署
 npx wrangler secret put CHAOS_JWT_SECRET
-npm run dev       # 完成本地配置后
-npm run deploy    # 生产部署
+npm run deploy
 ```
 
 在 [`wrangler.example.toml`](wrangler.example.toml) 中核对可选的自定义域名。定时清理的配置见[审计日志保留](docs/engineering.zh-CN.md#审计日志保留)。
