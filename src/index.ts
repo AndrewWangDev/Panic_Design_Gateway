@@ -28,6 +28,7 @@ type Bindings = {
 type RevocationCacheEntry = {
   jwtSalt: number
   isRevoked: number
+  isDeleted: boolean
   cachedAt: number
 }
 const REVOCATION_CACHE_TTL_MS = 5000;
@@ -242,20 +243,14 @@ app.all('*', async (c) => {
       }, 429);
     }
 
-    // Zero-Trust Second-Layer SSRF Defense: validate target host against private networks
-    if (!isSafeTargetHost(targetHost)) {
+    // Zero-Trust Second-Layer SSRF Defense: parse and validate target host against private networks
+    const parsedTarget = parseTargetHost(targetHost);
+    if (!parsedTarget || !isSafeTargetHost(targetHost)) {
       return c.text('Panic Gateway: Forbidden Target Host (SSRF Blocked)', 400)
     }
 
     // Real-time DNS resolution & rebinding defense: ensure resolved IPs are not private
-    let hostOnly = targetHost;
-    if (targetHost.startsWith('[')) {
-      const m = targetHost.match(/^\[([0-9a-fA-F:]+)\](?::(\d{1,5}))?$/);
-      if (m) hostOnly = m[1];
-    } else if (targetHost.includes(':') && !targetHost.includes('::') && targetHost.split(':').length === 2) {
-      hostOnly = targetHost.split(':')[0];
-    }
-    if (!(await checkDomainDnsSafety(hostOnly))) {
+    if (!(await checkDomainDnsSafety(parsedTarget.hostname))) {
       return c.text('Panic Gateway: Forbidden Target Host (SSRF Blocked)', 400);
     }
 
@@ -263,27 +258,30 @@ app.all('*', async (c) => {
       return c.text('Panic Gateway: Database binding required', 500)
     }
 
-    // Check revocation and salt with micro-cache
+    // Check revocation, account deletion, and salt with micro-cache
     const cacheKey = `${userId}:${tokenId}`;
     const cached = revocationCache.get(cacheKey);
     const nowMs = Date.now();
-    let row: { jwtSalt: number; isRevoked: number | boolean } | null = null;
+    let row: { jwtSalt: number; githubId?: number | null; isRevoked: number | boolean; isDeleted?: boolean } | null = null;
 
     if (cached && (nowMs - cached.cachedAt) < REVOCATION_CACHE_TTL_MS) {
-      row = { jwtSalt: cached.jwtSalt, isRevoked: cached.isRevoked };
+      row = { jwtSalt: cached.jwtSalt, isRevoked: cached.isRevoked, isDeleted: cached.isDeleted };
     } else {
       try {
         const stmt = c.env.DB.prepare(`
-          SELECT u.jwtSalt, t.isRevoked 
+          SELECT u.jwtSalt, u.githubId, t.isRevoked 
           FROM User u 
           JOIN Token t ON u.id = t.userId 
           WHERE t.id = ? AND u.id = ?
         `).bind(tokenId, userId);
-        row = await stmt.first<{ jwtSalt: number, isRevoked: number | boolean }>();
+        row = await stmt.first<{ jwtSalt: number, githubId?: number | null, isRevoked: number | boolean }>();
         if (row) {
+          const isDeleted = row.githubId === null;
+          row.isDeleted = isDeleted;
           revocationCache.set(cacheKey, {
             jwtSalt: row.jwtSalt,
             isRevoked: typeof row.isRevoked === 'boolean' ? (row.isRevoked ? 1 : 0) : row.isRevoked,
+            isDeleted,
             cachedAt: nowMs
           });
           if (revocationCache.size > 1000) {
@@ -295,14 +293,14 @@ app.all('*', async (c) => {
         console.error('Panic Gateway DB Check Error:', dbErr);
         // Stale-while-revalidate fallback: tolerate transient D1 connection errors if cached within 60s
         if (cached && (nowMs - cached.cachedAt) < 60000) {
-          row = { jwtSalt: cached.jwtSalt, isRevoked: cached.isRevoked };
+          row = { jwtSalt: cached.jwtSalt, isRevoked: cached.isRevoked, isDeleted: cached.isDeleted };
         } else {
           return c.text('Panic Gateway: Revocation check unavailable', 503);
         }
       }
     }
 
-    if (!row) {
+    if (!row || row.isDeleted || row.githubId === null) {
       return c.text('Panic Gateway: Token or User not found', 401)
     }
     if (Boolean(row.isRevoked) || row.jwtSalt !== issuedWithSalt) {
@@ -384,14 +382,16 @@ app.all('*', async (c) => {
     const rayColo = rayId.includes('-') ? rayId.split('-')[1]?.toUpperCase() : null;
     const currentColo = (c.req.raw.cf?.colo as string) || rayColo || 'EDGE';
     const incomingReqUrl = new URL(c.req.url);
-    const isBareIPv6 = targetHost.includes(':') && !targetHost.startsWith('[') && (targetHost.includes('::') || targetHost.split(':').length > 2);
-    const hostForUrl = isBareIPv6 ? `[${targetHost}]` : targetHost;
-    const fullTargetUrl = `https://${hostForUrl}${incomingReqUrl.pathname}${incomingReqUrl.search}`;
+    const validatedUpstreamUrl = buildValidatedUpstreamUrl(parsedTarget, incomingReqUrl);
+    if (!validatedUpstreamUrl) {
+      return c.text('Panic Gateway: Forbidden Target Host (SSRF Blocked)', 400);
+    }
+    const fullTargetUrl = validatedUpstreamUrl.toString();
 
     if (!failOpenMode) {
       if (fault === '502') {
       const executedFault = resolveExecutedFault({ failOpenMode: false, upstreamFailed: false, syntheticFault: '502', latencyAdded: 0 });
-      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 502, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault });
+      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 502, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault, token });
       return new Response(JSON.stringify({
         error: {
           code: "bad_gateway",
@@ -410,7 +410,7 @@ app.all('*', async (c) => {
     if (fault === '504') {
       await new Promise(r => setTimeout(r, 2000));
       const executedFault = resolveExecutedFault({ failOpenMode: false, upstreamFailed: false, syntheticFault: '504', latencyAdded: 2000 });
-      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 504, latencyAdded: 2000, rayId, edgeColo: currentColo, executedFault });
+      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 504, latencyAdded: 2000, rayId, edgeColo: currentColo, executedFault, token });
       return new Response(JSON.stringify({
         error: {
           code: "gateway_timeout",
@@ -428,7 +428,7 @@ app.all('*', async (c) => {
     }
     if (fault === '429') {
       const executedFault = resolveExecutedFault({ failOpenMode: false, upstreamFailed: false, syntheticFault: '429', latencyAdded: 0 });
-      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 429, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault });
+      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 429, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault, token });
       return new Response(JSON.stringify({
         error: {
           code: "rate_limit_exceeded",
@@ -447,7 +447,7 @@ app.all('*', async (c) => {
     }
     if (fault === '444') {
       const executedFault = resolveExecutedFault({ failOpenMode: false, upstreamFailed: false, syntheticFault: '444', latencyAdded: 0 });
-      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 444, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault });
+      logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 444, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault, token });
       return new Response('', {
         status: 444,
         statusText: 'No Response',
@@ -466,7 +466,7 @@ app.all('*', async (c) => {
       
       if (shouldDrop) {
         const executedFault = resolveExecutedFault({ failOpenMode: false, upstreamFailed: false, syntheticFault: 'DROP_444', latencyAdded: 0 });
-        logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 444, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault });
+        logTelemetryAsync(c, payload, { targetUrl: fullTargetUrl, statusCode: 444, latencyAdded: 0, rayId, edgeColo: currentColo, executedFault, token });
         return new Response('', {
           status: 444,
           statusText: 'No Response',
@@ -515,40 +515,13 @@ app.all('*', async (c) => {
     }
     }
 
-    // Step 4: Proxy request
-    let targetHostname = targetHost;
-    let targetPort = '';
-
-    if (targetHost.startsWith('[')) {
-      // Bracketed IPv6, e.g. [2606::1]:8080 or [2606::1]
-      const match = targetHost.match(/^(\[[0-9a-fA-F:]+\])(?::(\d+))?$/);
-      if (match) {
-        targetHostname = match[1];
-        if (match[2]) targetPort = match[2];
-      }
-    } else if (targetHost.includes(':')) {
-      const parts = targetHost.split(':');
-      if (parts.length === 2 && !targetHost.includes('::')) {
-        targetHostname = parts[0];
-        targetPort = parts[1];
-      } else {
-        // Bare IPv6 (e.g. 2606:4700::1111): WHATWG URL requires brackets for IPv6 hostnames
-        targetHostname = `[${targetHost}]`;
-        targetPort = '';
-      }
-    }
-
-    const url = new URL(c.req.url)
-    url.hostname = targetHostname
-    url.protocol = 'https:'
-    url.port = targetPort
-    
-    // Strip chaos token query param to prevent leaking credentials to upstream service
-    url.searchParams.delete('token')
+    // Step 4: Proxy request using strictly validated upstream URL (fail-closed, never mutating incoming URL hostname)
+    const url = validatedUpstreamUrl;
+    const hostForHeader = parsedTarget.isIpv6 ? `[${parsedTarget.hostname}]` : parsedTarget.hostname;
+    const hostHeaderVal = parsedTarget.port ? `${hostForHeader}:${parsedTarget.port}` : hostForHeader;
 
     const headers = new Headers(c.req.raw.headers)
     stripHopByHopHeaders(headers)
-    const hostHeaderVal = targetPort ? `${targetHostname}:${targetPort}` : targetHostname;
     headers.set('Host', hostHeaderVal)
 
     // Strip chaos headers to prevent leaking credentials to upstream service
@@ -599,7 +572,8 @@ app.all('*', async (c) => {
           rayId,
           edgeColo: currentColo,
           isFailOpen: failOpenMode,
-          executedFault
+          executedFault,
+          token
         });
       } catch (e: any) {
         console.error('Telemetry synchronous error:', e);
@@ -651,6 +625,9 @@ app.all('*', async (c) => {
 
     if (isNullBody) {
       resBody = null;
+      if (!failOpenMode && fault === 'latency' && mutilation !== 'None') {
+        newHeaders.set('X-Chaos-Mutation-Skipped', 'Null-body response cannot be mutated');
+      }
     } else if (!failOpenMode && fault === 'latency' && mutilation !== 'None') {
       if (mutilation === 'Empty Shell') {
         await response.body?.cancel().catch(() => {});
@@ -738,7 +715,8 @@ app.all('*', async (c) => {
         rayId,
         edgeColo: currentColo,
         isFailOpen: failOpenMode,
-        executedFault
+        executedFault,
+        token
       });
     } catch (e: any) {
       console.error('Telemetry synchronous error:', e);
@@ -783,6 +761,7 @@ interface TelemetryOptions {
   edgeColo?: string;
   isFailOpen?: boolean;
   executedFault?: string;
+  token?: string;
 }
 
 // Asynchronous Logging with backward-compatible schema fallback
@@ -794,9 +773,17 @@ function logTelemetryAsync(c: any, payload: any, options: TelemetryOptions = {})
     const fault = options.executedFault ?? (options.isFailOpen ? 'PASSTHROUGH' : payload.fault);
     const source = payload.source || 'DIRECT_DATA_PLANE';
     
-    // Extract genuine JWT token hint from request header first, then payload
+    // Prefer the authenticated token already verified by the request handler so tokenHint
+    // strictly matches the active credential extraction precedence.
     let tokenHint: string | null = null;
-    const rawToken = c.req.header('X-Chaos-Token') || (c.req.header('Authorization')?.replace(/^Bearer\s+/i, '')) || c.req.query('token') || '';
+    const fallbackAuth = c.req.header('Authorization');
+    const rawToken =
+      options.token ||
+      c.req.header('X-Chaos-Token') ||
+      c.req.header('x-chaos-token') ||
+      c.req.query('token') ||
+      (fallbackAuth && /^Bearer\s+/i.test(fallbackAuth) ? fallbackAuth.replace(/^Bearer\s+/i, '').trim() : '') ||
+      '';
     if (rawToken && rawToken.startsWith('eyJ')) {
       tokenHint = `eyJhbGci...${rawToken.slice(-4)}`;
     } else if (typeof payload.tokenHint === 'string' && payload.tokenHint.startsWith('eyJ')) {
@@ -857,10 +844,14 @@ function logTelemetryAsync(c: any, payload: any, options: TelemetryOptions = {})
         `).bind(
           crypto.randomUUID(), userId, targetUrl, fault, isoTime,
           source, tokenId, tokenHint, edgeColo, statusCode, latencyAdded, rayId
-        ).run().catch((_insertErr: any) => {
-          return c.env.DB.prepare('INSERT INTO ChaosLog (id, userId, targetUrl, injectedFault, executedAt) VALUES (?, ?, ?, ?, ?)')
-            .bind(crypto.randomUUID(), userId, targetUrl, fault, isoTime)
-            .run();
+        ).run().catch((insertErr: any) => {
+          const errMsg = String(insertErr?.message || insertErr || '');
+          if (/no such column|has no column named/i.test(errMsg)) {
+            return c.env.DB.prepare('INSERT INTO ChaosLog (id, userId, targetUrl, injectedFault, executedAt) VALUES (?, ?, ?, ?, ?)')
+              .bind(crypto.randomUUID(), userId, targetUrl, fault, isoTime)
+              .run();
+          }
+          console.error('Panic Gateway ChaosLog insert failed:', insertErr);
         })
       );
     }
@@ -1055,52 +1046,150 @@ function isPrivateIpv4Octets(b0: number, b1: number, b2: number, b3: number): bo
   return false;
 }
 
-function isValidIpv6(ip: string): boolean {
-  if (!ip || !ip.includes(':')) return false;
-  if (ip.includes(':::')) return false;
-  if ((ip.match(/::/g) || []).length > 1) return false;
-  const parts = ip.split(':');
-  if (parts.length < 3 || parts.length > 8) return false;
+export interface ParsedHost {
+  hostname: string;
+  port: string;
+  isIpv6: boolean;
+  isIp: boolean;
+}
+
+/**
+ * Parses a strictly canonical dotted-decimal IPv4 address (four octets 0..255, no leading zeros).
+ * Rejects octal, hexadecimal, integer, or malformed representations.
+ */
+export function parseCanonicalIpv4(ip: string): [number, number, number, number] | null {
+  if (!ip || typeof ip !== 'string') return null;
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+
+  const octets: number[] = [];
   for (const part of parts) {
-    if (part.length > 4) return false;
-    if (part.length > 0 && !/^[0-9a-fA-F]+$/.test(part)) return false;
+    if (!/^(0|[1-9]\d{0,2})$/.test(part)) return null;
+    const val = Number(part);
+    if (val > 255) return null;
+    octets.push(val);
   }
-  return true;
+  return [octets[0], octets[1], octets[2], octets[3]];
+}
+
+function isValidIpv6(ip: string): boolean {
+  return parseIpv6Words(ip) !== null;
+}
+
+/**
+ * Parses a raw target host string into canonical hostname, validated optional port, and network type.
+ * Mirrors the Control Plane parser exactly.
+ */
+export function parseTargetHost(rawHost: string): ParsedHost | null {
+  if (!rawHost || typeof rawHost !== 'string') return null;
+  const host = rawHost.trim().toLowerCase();
+  if (host.length === 0 || /[/?#@\\\s]/.test(host)) return null;
+
+  // 1. Bracketed IPv6: [2606::1]:8080, [2606::1], or [::ffff:1.1.1.1]
+  if (host.startsWith('[')) {
+    const match = host.match(/^\[([0-9a-f:.]+)\](?::([1-9]\d{0,4}))?$/);
+    if (!match) return null;
+    const ip = match[1];
+    const port = match[2] || '';
+    if (port) {
+      const portNum = Number(port);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+    }
+    if (!isValidIpv6(ip)) return null;
+    return { hostname: ip, port, isIpv6: true, isIp: true };
+  }
+
+  if (host.includes('[') || host.includes(']')) return null;
+
+  // 2. Host with port (single colon) or bare IPv6 (two or more colons)
+  if (host.includes(':')) {
+    const parts = host.split(':');
+    if (parts.length === 2) {
+      const [hostname, port] = parts;
+      if (!hostname || !/^[1-9]\d{0,4}$/.test(port)) return null;
+      const portNum = Number(port);
+      if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+      return { hostname, port, isIpv6: false, isIp: parseCanonicalIpv4(hostname) !== null };
+    }
+    // 3. Bare IPv6
+    if (!isValidIpv6(host)) return null;
+    return { hostname: host, port: '', isIpv6: true, isIp: true };
+  }
+
+  // 4. Standard domain or canonical IPv4
+  return { hostname: host, port: '', isIpv6: false, isIp: parseCanonicalIpv4(host) !== null };
+}
+
+/**
+ * Constructs an upstream HTTPS URL from scratch using a validated ParsedHost and
+ * performs post-construction Fail-Closed verification to guarantee the outbound URL
+ * never silently falls back to the Gateway host or an unexpected scheme/origin.
+ */
+export function buildValidatedUpstreamUrl(parsedTarget: ParsedHost, incomingReqUrl: URL): URL | null {
+  const hostForUrl = parsedTarget.isIpv6 ? `[${parsedTarget.hostname}]` : parsedTarget.hostname;
+  const origin = parsedTarget.port ? `https://${hostForUrl}:${parsedTarget.port}` : `https://${hostForUrl}`;
+
+  let url: URL;
+  try {
+    url = new URL(`${incomingReqUrl.pathname}${incomingReqUrl.search}`, origin);
+  } catch {
+    return null;
+  }
+
+  // Strip chaos token query param to prevent leaking credentials to upstream service
+  url.searchParams.delete('token');
+
+  if (url.protocol !== 'https:' || url.username !== '' || url.password !== '') {
+    return null;
+  }
+
+  const expectedPort = parsedTarget.port === '443' ? '' : parsedTarget.port;
+  if (url.port !== expectedPort) {
+    return null;
+  }
+
+  if (parsedTarget.isIpv6) {
+    if (!url.hostname.startsWith('[') || !url.hostname.endsWith(']')) {
+      return null;
+    }
+    const expectedWords = parseIpv6Words(parsedTarget.hostname);
+    const actualWords = parseIpv6Words(url.hostname);
+    if (!expectedWords || !actualWords) return null;
+    for (let i = 0; i < 8; i++) {
+      if (expectedWords[i] !== actualWords[i]) return null;
+    }
+    if (isPrivateIp(url.hostname)) return null;
+  } else {
+    if (url.hostname.toLowerCase() !== parsedTarget.hostname) {
+      return null;
+    }
+    if (!isSafeTargetHost(url.hostname)) {
+      return null;
+    }
+  }
+
+  return url;
 }
 
 /**
  * Zero-Trust Second-Layer Guardrail:
  * Validates target host to prevent SSRF against loopback, cloud metadata, or private RFC1918 subnets.
+ * Mirrors the Control Plane target host acceptance contract exactly.
  */
 export function isSafeTargetHost(rawHost: string): boolean {
-  if (!rawHost || typeof rawHost !== 'string') return false;
-  const host = rawHost.trim().toLowerCase();
+  const parsed = parseTargetHost(rawHost);
+  if (!parsed) return false;
 
-  // 1. Strict rejection of protocols, paths, queries, fragments, credentials
-  if (/[/?#@\\]/.test(host)) return false;
+  const { hostname, isIpv6, isIp } = parsed;
 
-  // 2. Extract host and optional port
-  let hostname = host;
-  if (host.startsWith('[')) {
-    const match = host.match(/^\[([0-9a-f:]+)\](?::(\d{1,5}))?$/);
-    if (!match) return false;
-    if (match[2]) {
-      const port = Number(match[2]);
-      if (isNaN(port) || port < 1 || port > 65535) return false;
-    }
-    const ip = match[1];
-    if (isPrivateIp(ip)) return false;
-    return isValidIpv6(ip);
+  // 1. IPv6 address (bracketed or bare)
+  if (isIpv6) {
+    return isValidIpv6(hostname) && !isPrivateIp(hostname);
   }
 
-  if (host.includes(':')) {
-    if (!host.includes('::') && host.split(':').length === 2) {
-      const parts = host.split(':');
-      if (!/^\d+$/.test(parts[1])) return false;
-      const port = Number(parts[1]);
-      if (isNaN(port) || port < 1 || port > 65535) return false;
-      hostname = parts[0];
-    }
+  // 2. Canonical dotted-decimal IPv4 address
+  if (isIp) {
+    return !isPrivateIp(hostname);
   }
 
   // 3. Length checks
@@ -1144,18 +1233,12 @@ export function isSafeTargetHost(rawHost: string): boolean {
     if (hostname.endsWith(suffix)) return false;
   }
 
-  // 5. Bare IPv6 address
-  if (hostname.includes(':')) {
-    if (isPrivateIp(hostname)) return false;
-    return isValidIpv6(hostname);
-  }
-
-  // 6. IPv4 / numeric-like IP representations (standard, octal, hex, integer)
+  // 5. Reject non-canonical / obfuscated numeric IP literals (octal, hex, integer, malformed IPv4)
   if (/^[0-9.]+$/.test(hostname) || /^0x[0-9a-f.]+$/i.test(hostname)) {
-    return !isPrivateIp(hostname);
+    return false;
   }
 
-  // 7. FQDN syntax (must have at least one dot; TLD must not be pure numeric or hex octet)
+  // 6. FQDN syntax (must have at least one dot; TLD must not be pure numeric or hex octet)
   if (!hostname.includes('.')) return false;
   const labels = hostname.split('.');
   if (labels.some(l => l.length === 0 || l.length > 63)) return false;
@@ -1179,10 +1262,8 @@ export function parseIpv6Words(ip: string): number[] | null {
   const lastColon = clean.lastIndexOf(':');
   if (lastColon !== -1 && clean.slice(lastColon + 1).includes('.')) {
     const v4Part = clean.slice(lastColon + 1);
-    const v4Octets = v4Part.split('.');
-    if (v4Octets.length !== 4) return null;
-    const b = v4Octets.map(Number);
-    if (b.some(n => isNaN(n) || n < 0 || n > 255)) return null;
+    const b = parseCanonicalIpv4(v4Part);
+    if (!b) return null;
     const word1 = (b[0] << 8) | b[1];
     const word2 = (b[2] << 8) | b[3];
     clean = `${clean.slice(0, lastColon)}:${word1.toString(16)}:${word2.toString(16)}`;
@@ -1317,19 +1398,27 @@ export function isPrivateIp(ip: string): boolean {
     return true;
   }
 
-  // Standard, octal (0177), or hex (0x7f) IPv4 octets
+  // Canonical IPv4 check first
+  const canonicalV4 = parseCanonicalIpv4(clean);
+  if (canonicalV4) {
+    return isPrivateIpv4Octets(canonicalV4[0], canonicalV4[1], canonicalV4[2], canonicalV4[3]);
+  }
+
+  // Obfuscated octal/hex IPv4 octets: validate strictly without permissive parseInt truncation
   const rawParts = clean.split('.');
   if (rawParts.length !== 4) return true;
 
   const parts: number[] = [];
   for (const part of rawParts) {
     let val: number;
-    if (part.startsWith('0x')) {
+    if (/^0x[0-9a-f]+$/.test(part)) {
       val = parseInt(part, 16);
-    } else if (part.length > 1 && part.startsWith('0')) {
+    } else if (/^0[0-7]+$/.test(part)) {
       val = parseInt(part, 8);
-    } else {
+    } else if (/^(0|[1-9]\d{0,2})$/.test(part)) {
       val = Number(part);
+    } else {
+      return true;
     }
     if (isNaN(val) || val < 0 || val > 255) return true;
     parts.push(val);

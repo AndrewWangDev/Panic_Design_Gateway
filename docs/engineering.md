@@ -10,13 +10,13 @@ The destination checks reject private or otherwise sensitive IP addresses. For h
 
 ### Token revocation
 
-Each Worker isolate reuses cached D1 revocation state for less than 5 seconds. The first request at or after the 5-second mark checks D1 again. Only on a D1 read error may it use a cached record less than 60 seconds old, measured from the original cache timestamp. If the read fails and no acceptable cache entry exists, the Gateway rejects the request with HTTP 503. A revoked token, missing record, or mismatch with the user's current signing salt produces HTTP 401.
+Each Worker isolate reuses cached D1 revocation state for less than 5 seconds. The first request at or after the 5-second mark checks D1 again. Only on a D1 read error may it use a cached record less than 60 seconds old, measured from the original cache timestamp. If the read fails and no acceptable cache entry exists, the Gateway rejects the request with HTTP 503. A revoked token, deleted account (`githubId IS NULL`), missing record, or mismatch with the user's current signing salt produces HTTP 401.
 
 To verify experimental token revocation, repeat the Gateway request after the nominal cache window with D1 available and check for HTTP 401. During a D1 read failure, an isolate can still use an active record cached within the fallback window.
 
 ## Response mutation
 
-A response is eligible for mutation when a matched `latency` policy selects a mutation and the request reaches the upstream response handling path. `HEAD` responses and statuses `101`, `204`, `205`, and `304` have no response body to mutate.
+A response is eligible for mutation when a matched `latency` policy selects a mutation and the request reaches the upstream response handling path. `HEAD` responses and statuses `101`, `204`, `205`, and `304` have no response body to mutate and pass through with `X-Chaos-Mutation-Skipped`.
 
 | Mode | Behavior |
 | :--- | :--- |
@@ -28,7 +28,7 @@ Before setting its own headers, the Gateway strips all upstream-provided `x-pani
 
 ## Audit events
 
-Eligible events are queued asynchronously, up to five inserts per second per token per isolate. Writes can fail. For older database schemas, the legacy write can omit newer correlation fields. Common credential-like query parameter names are redacted. Keep credentials and personal data out of request URLs and query values.
+Eligible events are queued asynchronously using the authenticated Chaos token for `tokenHint` attribution, up to five inserts per second per token per isolate. Writes can fail. Legacy 5-column schema fallback is used only when D1 reports a missing-column schema error (`no such column` / `has no column named`), never on transient runtime errors. Common credential-like query parameter names are redacted. Keep credentials and personal data out of request URLs and query values.
 
 ## Audit log retention
 
@@ -43,6 +43,6 @@ npm test
 npx tsc --noEmit
 ```
 
-Default unit tests mock DoH and upstream fetches so the suite runs deterministically without external network dependencies. On 2026-12-17, [CI at `abfc7b1`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/49996804377) passed typechecking and all 56 tests in 3 files.
+Default unit tests mock DoH and upstream fetches so the suite runs deterministically without external network dependencies. Shared D1 schema migrations live in the control-plane repository (`prisma/migrations/`). Last published `main` CI: [`ed63284`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/50005877125) passed typechecking and 56 tests in 3 files.
 
 See the [control-plane engineering notes](https://github.com/AndrewWangDev/Panic_Design/blob/main/docs/engineering.md) for audit correlation and LGPA.

@@ -65,7 +65,7 @@ cp wrangler.example.toml wrangler.toml
 cp .dev.vars.example .dev.vars
 ```
 
-Bind the same D1 database used by the control plane, and apply the applicable schema migrations:
+Bind the same D1 database used by the control plane. The shared D1 migration files (`0001`–`0005`) live in the [control plane repository (`prisma/migrations/`)](https://github.com/AndrewWangDev/Panic_Design/tree/main/prisma/migrations) and must be applied from that checkout (`npx wrangler d1 migrations apply DB --local` for local dev or `--remote` for production) before running the Gateway. Clean initialization from `0001` through `0005` is supported (in-place upgrades from pre-quota `0001`-only databases with existing user rows are not supported):
 
 ```toml
 [[d1_databases]]
@@ -96,7 +96,12 @@ Purpose-built for controlled, HTTP-level resilience experiments. Use only author
 
 ## Verification
 
-[56/56 tests passed at `abfc7b1`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/49996804377) on 2026-12-17, alongside typechecking.
+```bash
+npm test
+npx tsc --noEmit
+```
+
+Last published `main` CI: [56/56 Vitest tests and typecheck at `ed63284`](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/50005877125).
 
 Explore the [engineering documentation](docs/engineering.md) for implementation details and verification results.
 

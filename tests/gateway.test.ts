@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import app, { isSafeTargetHost, isPrivateIp, sanitizeTargetUrl, _clearRevocationCache, checkDomainDnsSafety, checkTokenRateLimit, _getTelemetryThrottleCacheSize, _getDnsCacheEntry } from '../src/index';
+import app, { isSafeTargetHost, isPrivateIp, parseTargetHost, buildValidatedUpstreamUrl, sanitizeTargetUrl, _clearRevocationCache, checkDomainDnsSafety, checkTokenRateLimit, _getTelemetryThrottleCacheSize, _getDnsCacheEntry } from '../src/index';
 import { SignJWT } from 'jose';
 
 const TEST_SECRET = 'mock-test-secret-for-vitest-suite-only-hs256-signature-key-256bit';
@@ -131,6 +131,90 @@ describe('Data Plane: Target Host & SSRF Guardrails', () => {
     expect(isSafeTargetHost('[::ffff:7f00:0001]')).toBe(false);
     expect(isSafeTargetHost('fec0::1')).toBe(false);
     expect(isSafeTargetHost('0:0:0:0:0:0:0:1')).toBe(false);
+  });
+
+  it('enforces strict canonical host contract matching Control Plane parity matrix', () => {
+    const cases: Array<[string, boolean]> = [
+      ['example.com', true],
+      ['EXAMPLE.COM', true],
+      ['api.example.com:8443', true],
+      ['123.example.com', true],
+      ['1.1.1.1', true],
+      ['8.8.8.8:443', true],
+      ['93.184.216.34:8080', true],
+      ['2606:4700:4700::1111', true],
+      ['[2606:4700:4700::1111]', true],
+      ['[2606:4700:4700::1111]:8443', true],
+      ['::ffff:1.1.1.1', true],
+      ['[::ffff:1.1.1.1]', true],
+      ['[::ffff:1.1.1.1]:8443', true],
+      ['01.1.1.1', false],
+      ['019.1.1.1', false],
+      ['0177.0.0.1', false],
+      ['0x01.1.1.1', false],
+      ['0x7f.0.0.1', false],
+      ['16843009', false],
+      ['2130706433', false],
+      ['1.1.1', false],
+      ['1.1.1.1.1', false],
+      ['256.1.1.1', false],
+      ['::ffff:127.0.0.1', false],
+      ['[::ffff:127.0.0.1]', false],
+      ['::ffff:169.254.169.254', false],
+      ['::ffff:0177.0.0.1', false],
+      ['[::ffff:01.1.1.1]', false],
+      ['example.com:0', false],
+      ['example.com:080', false],
+      ['example.com:65536', false],
+      ['[2606:4700::1111]:080', false],
+      ['example.com.', false],
+      ['example .com', false],
+      ['[example.com]', false],
+      ['example.com]', false],
+      ['gateway.andrewwangdev.com', false],
+      ['panic.andrewwangdev.com', false],
+      ['panic.design', false],
+      ['gateway.panic.design', false],
+      ['demo.workers.dev', false],
+    ];
+
+    for (const [host, expected] of cases) {
+      expect(isSafeTargetHost(host), `host=${host}`).toBe(expected);
+    }
+
+    expect(isPrivateIp('019.1.1.1')).toBe(true);
+    expect(isPrivateIp('0xzz.1.1.1')).toBe(true);
+  });
+
+  it('constructs validated upstream URLs from scratch and fails closed on invalid targets', () => {
+    const incoming = new URL('https://gateway.andrewwangdev.com/v1/items?token=secret&page=2');
+
+    const v4Parsed = parseTargetHost('1.1.1.1:8443')!;
+    const v4Url = buildValidatedUpstreamUrl(v4Parsed, incoming);
+    expect(v4Url?.toString()).toBe('https://1.1.1.1:8443/v1/items?page=2');
+
+    const v6Parsed = parseTargetHost('[2606:4700:4700::1111]:8443')!;
+    const v6Url = buildValidatedUpstreamUrl(v6Parsed, incoming);
+    expect(v6Url?.toString()).toBe('https://[2606:4700:4700::1111]:8443/v1/items?page=2');
+
+    const mappedV6Parsed = parseTargetHost('::ffff:1.1.1.1')!;
+    const mappedV6Url = buildValidatedUpstreamUrl(mappedV6Parsed, incoming);
+    expect(mappedV6Url).not.toBeNull();
+    expect(mappedV6Url!.hostname).toBe('[::ffff:101:101]');
+
+    // Self-domain must fail closed and never silently fall back to incoming Gateway host
+    const selfHost = buildValidatedUpstreamUrl(
+      { hostname: 'gateway.andrewwangdev.com', port: '', isIpv6: false, isIp: false },
+      incoming
+    );
+    expect(selfHost).toBeNull();
+
+    // Malformed hostname must fail closed
+    const badHost = buildValidatedUpstreamUrl(
+      { hostname: 'bad host with spaces', port: '', isIpv6: false, isIp: false },
+      incoming
+    );
+    expect(badHost).toBeNull();
   });
 });
 
@@ -271,7 +355,7 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
       DB: {
         prepare: () => ({
           bind: () => ({
-            first: async () => ({ jwtSalt: 1, isRevoked: true })
+            first: async () => ({ jwtSalt: 1, githubId: 123, isRevoked: true })
           })
         })
       } as any
@@ -280,6 +364,46 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     const res = await app.request(`https://gateway.andrewwangdev.com/?token=${token}`, {}, revokedDbEnv);
     expect(res.status).toBe(401);
     expect(await res.text()).toContain('Token has been revoked');
+  });
+
+  it('should reject token belonging to a deleted user (githubId=null) on both cold read and cache hit', async () => {
+    const token = await generateTestToken({ fault: '429', tokenId: 'tok-deleted-user', issuedWithSalt: 0 });
+    let d1Reads = 0;
+    const deletedUserDbEnv = {
+      CHAOS_JWT_SECRET: TEST_SECRET,
+      DB: {
+        prepare: () => ({
+          bind: () => ({
+            first: async () => {
+              d1Reads++;
+              return { jwtSalt: 0, githubId: null, isRevoked: 0 };
+            }
+          })
+        })
+      } as any
+    };
+
+    const res1 = await app.request(`https://gateway.andrewwangdev.com/?token=${token}`, {}, deletedUserDbEnv);
+    expect(res1.status).toBe(401);
+    expect(await res1.text()).toContain('Token or User not found');
+    expect(d1Reads).toBe(1);
+
+    // Second request hits revocation micro-cache and must still reject with 401
+    const res2 = await app.request(`https://gateway.andrewwangdev.com/?token=${token}`, {}, deletedUserDbEnv);
+    expect(res2.status).toBe(401);
+    expect(await res2.text()).toContain('Token or User not found');
+    expect(d1Reads).toBe(1);
+  });
+
+  it('should reject non-canonical octal IPv4 targetHost in JWT with 400 and never proxy to Gateway host', async () => {
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const badToken = await generateTestToken({ targetHost: '019.1.1.1', fault: 'latency', latency: 0 });
+    const res = await app.request(`https://gateway.andrewwangdev.com/test?token=${badToken}`, {}, mockEnv);
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain('Forbidden Target Host (SSRF Blocked)');
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('should sanitize sensitive query parameters in target URLs', () => {
@@ -1068,5 +1192,134 @@ describe('Data Plane: Gateway Ingress & Fault Engine', () => {
     await expect(globalThis.fetch('https://unmocked.example.org/probe')).rejects.toThrow(
       'Unexpected external fetch in unit test: https://unmocked.example.org/probe',
     );
+  });
+
+  it('derives ChaosLog tokenHint from the authenticated query token rather than an unrelated Authorization Bearer header', async () => {
+    const insertCalls: Array<{ sql: string; args: unknown[] }> = [];
+    const db = {
+      prepare: (sql: string) => ({
+        bind: (...args: unknown[]) => ({
+          first: async () => ({ jwtSalt: 0, githubId: 1001, isRevoked: 0 }),
+          run: async () => {
+            if (sql.includes('INSERT INTO ChaosLog')) {
+              insertCalls.push({ sql, args });
+            }
+            return { success: true };
+          }
+        })
+      })
+    };
+
+    const queryToken = await generateTestToken({
+      tokenId: `tok-hint-${Date.now()}`,
+      targetHost: '1.1.1.1',
+      fault: '502',
+    });
+    const upstreamBearer = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1cHN0cmVhbSJ9.upstreamZZZZ';
+
+    const res = await app.request(`https://gateway.andrewwangdev.com/?token=${encodeURIComponent(queryToken)}`, {
+      headers: {
+        Authorization: `Bearer ${upstreamBearer}`,
+      }
+    }, {
+      CHAOS_JWT_SECRET: TEST_SECRET,
+      DB: db as any,
+    });
+    expect(res.status).toBe(502);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(insertCalls.length).toBe(1);
+    const tokenHint = insertCalls[0].args[7];
+    expect(tokenHint).toBe(`eyJhbGci...${queryToken.slice(-4)}`);
+    expect(tokenHint).not.toBe(`eyJhbGci...${upstreamBearer.slice(-4)}`);
+  });
+
+  it('falls back to legacy 5-column ChaosLog INSERT only on missing-column schema errors, not arbitrary D1 errors', async () => {
+    const runWithError = async (errorMessage: string) => {
+      const executedSql: string[] = [];
+      const db = {
+        prepare: (sql: string) => ({
+          bind: (..._args: unknown[]) => ({
+            first: async () => ({ jwtSalt: 0, githubId: 1001, isRevoked: 0 }),
+            run: async () => {
+              if (sql.includes('INSERT INTO ChaosLog')) {
+                executedSql.push(sql);
+                if (sql.includes('rayId')) {
+                  throw new Error(errorMessage);
+                }
+              }
+              return { success: true };
+            }
+          })
+        })
+      };
+      const token = await generateTestToken({
+        tokenId: `tok-err-${Math.random().toString(36).slice(2)}`,
+        targetHost: '1.1.1.1',
+        fault: '502',
+      });
+      const res = await app.request('https://gateway.andrewwangdev.com/', {
+        headers: { 'X-Chaos-Token': token }
+      }, {
+        CHAOS_JWT_SECRET: TEST_SECRET,
+        DB: db as any,
+      });
+      expect(res.status).toBe(502);
+      await new Promise((r) => setTimeout(r, 20));
+      return executedSql;
+    };
+
+    const busySql = await runWithError('D1_ERROR: SQLITE_BUSY: database is locked');
+    expect(busySql).toHaveLength(1);
+
+    const missingColSql = await runWithError('D1_ERROR: table ChaosLog has no column named rayId');
+    expect(missingColSql).toHaveLength(2);
+    expect(missingColSql[1]).toContain('(id, userId, targetUrl, injectedFault, executedAt)');
+  });
+
+  it('sets X-Chaos-Mutation-Skipped on HEAD and 204 null-body responses when payload mutation is configured', async () => {
+    vi.mocked(globalThis.fetch).mockImplementation(async (input: any) => {
+      const reqUrl = typeof input === 'string' ? input : input?.url || '';
+      if (reqUrl.includes('cloudflare-dns.com/dns-query')) {
+        return new Response(JSON.stringify({ Status: 0, Answer: [{ type: 1, data: '93.184.216.34' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/dns-json' }
+        });
+      }
+      if (reqUrl.includes('/no-content')) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
+
+    const token = await generateTestToken({
+      tokenId: `tok-nullbody-${Date.now()}`,
+      targetHost: 'example.com',
+      fault: 'latency',
+      latency: 0,
+      jitter: 0,
+      mutilationStrategy: 'Empty Shell',
+    });
+
+    const headRes = await app.request('https://gateway.andrewwangdev.com/items', {
+      method: 'HEAD',
+      headers: { 'X-Chaos-Token': token }
+    }, {
+      CHAOS_JWT_SECRET: TEST_SECRET,
+      DB: defaultMockDb as any,
+    });
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get('X-Chaos-Mutilated')).toBeNull();
+    expect(headRes.headers.get('X-Chaos-Mutation-Skipped')).toBe('Null-body response cannot be mutated');
+
+    const noContentRes = await app.request('https://gateway.andrewwangdev.com/no-content', {
+      method: 'GET',
+      headers: { 'X-Chaos-Token': token }
+    }, {
+      CHAOS_JWT_SECRET: TEST_SECRET,
+      DB: defaultMockDb as any,
+    });
+    expect(noContentRes.status).toBe(204);
+    expect(noContentRes.headers.get('X-Chaos-Mutilated')).toBeNull();
+    expect(noContentRes.headers.get('X-Chaos-Mutation-Skipped')).toBe('Null-body response cannot be mutated');
   });
 });

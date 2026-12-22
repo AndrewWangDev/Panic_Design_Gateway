@@ -65,7 +65,7 @@ cp wrangler.example.toml wrangler.toml
 cp .dev.vars.example .dev.vars
 ```
 
-绑定与控制面相同的 D1 数据库，应用对应 Schema 迁移：
+绑定与控制面相同的 D1 数据库。共享 D1 迁移 SQL 文件（`0001`–`0005`）统一维护在[控制面仓库的 `prisma/migrations/`](https://github.com/AndrewWangDev/Panic_Design/tree/main/prisma/migrations) 目录中，启动或部署网关前需先在控制面仓库执行 `npx wrangler d1 migrations apply DB --local`（本地）或 `--remote`（生产）。支持从空库按 `0001`–`0005` 全量初始化（不支持从仅含 `0001` 且已有用户数据的早期数据库原地升级）：
 
 ```toml
 [[d1_databases]]
@@ -96,7 +96,12 @@ npm run deploy    # 生产部署
 
 ## 工程验证
 
-2026-12-17，[`abfc7b1` 的 CI](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/49996804377) 通过了全部 56 项测试和类型检查。
+```bash
+npm test
+npx tsc --noEmit
+```
+
+最近一次已发布 `main` CI：[`ed63284` 的 CI](https://github.com/AndrewWangDev/Panic_Design_Gateway/actions/runs/50005877125) 通过了全部 56 项 Vitest 测试与类型检查。
 
 请参阅[工程文档](docs/engineering.zh-CN.md)，了解实现细节及验证结果。
 
